@@ -1,0 +1,109 @@
+# Qashqai OBD Gauge
+
+**A ¥135 DIY car gauge**: ESP32-S3 + 2.8" color screen. Plug it into the OBD port and get 12 switchable gauge themes, audible alarms, DTC clearing, CAN listening, GPS, and a voice-assistant page. Developed on a real 2017 Nissan Qashqai (J11, 2.0L + CVT). Anything it cannot read shows `--` — never fake data.
+
+> [中文](README.md) · [Manual](MANUAL_EN.md) · [使用手册](MANUAL.md) · [BOM](BOM_EN.md) · [物料清单](BOM.md) · [Wiring](docs/接线图_EN.md)
+
+![King](docs/screenshots/01-king.png)
+
+## Highlights
+
+- **12 themes, one button**: King / Moto / Arc / Arc II / Tach / Health / GPS / GT3 / Retro / Simple / XiaoZhi voice page / Diagnostics. Short-press to switch pages; 6-second self-test sweep on power-on.
+- **Real OBD data**: RPM, speed, coolant temp, voltage, load, intake temp, ignition advance, throttle pedal, fuel trims, average consumption, trip distance, and more. Unsupported or disconnected values show `--`.
+- **CAN listening (listen-only)**: gear position, doors, turn signals and other broadcast signals OBD cannot read; record and export raw frames to calibrate new signals yourself.
+- **Alarms you can hear**: distinct beep patterns + subtitle banners for warm-up, over-rev, and coolant/voltage faults; new DTCs show a banner without beeping.
+- **DTC clearing with triple protection**: only at speed 0 with ignition on and engine off; codes are saved to the trip log before clearing and re-read afterwards.
+- **Voice assistant page**: default wake word "你好小智" ("Ni Hao Xiao Zhi"), or long-press the button. Voice page-switching, data queries, DTC explanations, memos and trip summaries are wired up in code (needs network access to a XiaoZhi server — see Known Issues).
+- **Weather & clock**: public Open-Meteo API, no key needed; city from GPS fix, with a configurable default city (Beijing) when there is no fix.
+- **Details**: auto day/night brightness by GPS time, onboard RGB LED follows RPM, DS18B20 cabin temperature, ignition-off farewell screen with trip summary, birthday greeting (set your own), trip logs in onboard LittleFS.
+- **"Home" card is unconfigured by default**: connects to nothing, ships with no personal accounts or addresses. Hook up your own smart-home service per the manual.
+
+## Theme Gallery (12 pages)
+
+| | | |
+|---|---|---|
+| ![King](docs/screenshots/01-king.png) | ![Moto](docs/screenshots/02-moto.png) | ![Arc](docs/screenshots/03-arc.png) |
+| **0 · King** — big round tach + info column, character reacts to RPM | **1 · Moto** — motorcycle style, RPM arc + history curve | **2 · Arc** — arc RPM band + data tiles |
+| (screenshot pending) | (screenshot pending) | ![Health](docs/screenshots/05-health.png) |
+| **3 · Arc II** — thick amber arc, cabin temp, big bottom bar | **4 · Tach** — large avatar, four expressions follow RPM | **5 · Health** — health status cards (fuel slot now shows run time) |
+| ![GPS](docs/screenshots/06-gps.png) | ![GT3](docs/screenshots/07-gt3.png) | ![Retro](docs/screenshots/08-retro.png) |
+| **6 · GPS** — speed, satellites, fix status | **7 · GT3** — gradient RPM arc + big center speed | **8 · Retro** — retro dial |
+| ![Simple](docs/screenshots/10-simple.png) | ![XiaoZhi](docs/screenshots/11-xiaozhi.png) | ![Diag](docs/screenshots/12-diag.png) |
+| **9 · Simple** — 2×3 data grid at a glance | **10 · XiaoZhi** — clock, weather, vehicle card (Home card unconfigured) | **11 · Diag** — system status & diagnostics |
+
+Screenshots are real on-screen frames (320×240). Pages 3 and 4 are new in this version (screenshots pending); the rest are from the previous version — layouts match current firmware, a few data tiles have changed (see the manual's page table). The old Circular and Radar pages were removed.
+
+## Hardware & BOM
+
+| Part | Notes |
+|---|---|
+| Main board | LCDWiki ES3N28P (ESP32-S3 N16R8, 2.8" ILI9341 320×240 no touch, ES8311 audio + onboard speaker) |
+| CAN transceiver | SN65HVD230 module (TX IO14 / RX IO21; remove the 120Ω termination jumper) |
+| GPS | ATGM336H BeiDou dual-mode + external antenna (9600 baud, 3.3V power) |
+| Temperature | DS18B20 (IO2, 4.7kΩ pull-up, cabin temperature) |
+| Power | Mini560 buck module, 5V (OBD pin 16 +12V through a 2A fuse) |
+| Page button | 12mm self-reset metal button (IO3) |
+| Case | 3D-printed 3-piece shell + base + tilt piece; 6 STL files in `case/` (incl. assembly preview) |
+
+Full list: 14 items, **¥135.49** paid (printing ~¥20–30 extra) — see [BOM_EN.md](BOM_EN.md). **No supercapacitor**: power cuts at ignition off, and a cranking voltage dip may reboot the board once. That is the current design.
+
+## Wiring
+
+![Wiring 1: power + CAN (v11, no capacitor)](docs/接线图-图一-供电CAN.png)
+
+![Wiring 2: peripherals](docs/接线图-图二-外设.png)
+
+Key points: OBD pin 16 +12V → 2A fuse → Mini560 → 5V; pin 4 ground; pin 6 CAN-H (green), pin 14 CAN-L (blue). GPS must be powered from 3.3V, never 5V. Disconnect car power before plugging in USB to flash. Full wiring and assembly: [docs/接线图_EN.md](docs/接线图_EN.md), [docs/装配步骤.md](docs/装配步骤.md) (Chinese).
+
+## Quick Start
+
+> This repo is **source-only**: you build and flash it yourself; it is not a ready-to-flash zip. Prebuilt firmware will be published via GitHub Releases (5 bin files, flashed at the addresses below). Until then, build from source:
+
+1. Buy the parts from [BOM_EN.md](BOM_EN.md); wire and assemble per the wiring diagrams.
+2. Install ESP-IDF **6.1** ([official docs](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/get-started/); 5.x is not supported) and build:
+
+   ```bash
+   source $IDF_PATH/export.sh
+   python3 scripts/build.py es3n28p-gauge
+   ```
+
+   The first build downloads managed components (a few hundred MB, needs network, takes a while); incremental builds are fast.
+3. Flash all 5 files — **do not skip the assets partition** (wake-word model + fonts live there; without it voice wake silently fails):
+
+   ```bash
+   idf.py -p /dev/ttyACM0 flash
+   # or manually with esptool (addresses match partitions/v2/16m-gauge.csv):
+   esptool.py --chip esp32s3 -p /dev/ttyACM0 write-flash \
+     0x0      build/bootloader/bootloader.bin \
+     0x8000   build/partition_table/partition-table.bin \
+     0xd000   build/ota_data_initial.bin \
+     0x10000  build/xiaozhi.bin \
+     0x810000 build/generated_assets.bin
+   ```
+4. Power on: ~6 s self-test. Serial console is USB CDC at 115200; send `HELP`. Configure WiFi with `WIFICFG` (provisioning hotspot) or `WIFISAVE <SSID> <password>`.
+5. In the car: plug into OBD, start the engine. Short-press switches pages, long-press 1 s wakes the voice assistant, long-press 3 s enters CAN-record / DTC-clear branches (see manual).
+
+Host tests (no board needed): `bash tests/run_tests.sh`.
+
+## Make It Yours
+
+- **Which data a page shows**: page drawing in `main/boards/es3n28p-gauge/gauge/ui.cpp`, `vbpages.cpp`, `gt7themes.cpp`; data definitions in `gauge/data.h`.
+- **PIDs / data sources**: OBD polling in `gauge/obd.cpp`, CAN broadcast decoding in `gauge/canbus.cpp`. Record with CAN listening first, then write the decoder.
+- **Wake word**: edit `main/boards/es3n28p-gauge/config.json`, rebuild, and **re-flash the assets partition**.
+- **Voice server**: `CONFIG_OTA_URL` in `main/Kconfig.projbuild` (defaults to the upstream XiaoZhi service); firmware rebuild only.
+- **Default weather city**: `kDefaultLat/kDefaultLon` in `gauge/netfetch.cpp` (Beijing by default); firmware rebuild only.
+- **Your own home service**: fetch in `netfetch.cpp`, fill `HomeSnapshot`, feed the XiaoZhi page — see the manual.
+
+## Known Issues (honest list)
+
+- **This version still needs on-car verification**: it compiles on the bench and passes all host tests, but the latest build (two new pages + Health change) has not completed a road test. The previous version was verified at idle on the real car (OBD/CAN/gear/doors). Verified and unverified are kept separate; no guarantees.
+- **GPS fix**: module and parsing work, but the antenna must sit outside the case, ceramic side up to the sky, for several minutes in the open. Inside the case/car it may never fix.
+- **Occasional reboot after power-on**: the board may restart itself once or a few times in the first seconds, then run stably. Known, not yet root-caused away (related to heap use while building the wake-word model). Let it settle; the board is not broken.
+- **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky; diagnostics page keeps the counters. It does not affect in-car use; reopen the serial port or reset and retry.
+- **Voice needs network**: wake word, conversation, and voice tools depend on a XiaoZhi server and in-car WiFi (e.g. a mobile hotspot). Offline, only the gauge and local alarms work. Voice tools are wired in code but not fully road-tested.
+- **Home card unconfigured**: shows no home data by default. Controlling home lights etc. is **not** implemented — do not treat it as a feature.
+- **No supercapacitor**: instant power-off at ignition off, no delayed shutdown. Trip-distance-gated values (e.g. average consumption) showing `--` while parked is normal.
+
+## License & Credits
+
+MIT. Built on the upstream [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) (MIT) voice-assistant framework; the gauge, CAN/OBD, pages, and case are this project's own work. GT3/Retro layouts were redrawn from GT7 theme source values.
