@@ -15,8 +15,24 @@ permissions:
   contents: read
 
 jobs:
+  host-tests:
+    name: Host tests
+    # Host tests compile with the system g++; run them on a plain runner
+    # instead of inside the espressif/idf container (first CI run failed
+    # there in 5s while the same suite passes locally).
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Host tests (no board needed)
+        # Upstream scripts/tests/ assumes the multi-board tree and does not
+        # apply to this single-board fork (see scripts/tests/README.md).
+        run: bash tests/run_tests.sh
+
   prepare:
     name: Determine variants to build
+    needs: host-tests
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:v6.1
@@ -27,11 +43,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Host tests (no board needed)
-        # Upstream scripts/tests/ assumes the multi-board tree and does not
-        # apply to this single-board fork (see scripts/tests/README.md).
-        run: bash tests/run_tests.sh
 
       - id: select
         name: Select variants based on changes
