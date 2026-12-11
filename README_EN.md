@@ -104,6 +104,15 @@ Host tests (no board needed): `bash tests/run_tests.sh`.
 - **Home card unconfigured**: shows no home data by default. Controlling home lights etc. is **not** implemented — do not treat it as a feature.
 - **No supercapacitor**: instant power-off at ignition off, no delayed shutdown. Trip-distance-gated values (e.g. average consumption) showing `--` while parked is normal.
 
+## Support / Donate
+
+If this project helps you, a coffee for the author is welcome (WeChat Pay / Alipay QR codes, any amount):
+
+<p>
+  <img src="docs/donate-wechat.png" alt="WeChat Pay donation QR" width="220">
+  <img src="docs/donate-alipay.png" alt="Alipay donation QR" width="220">
+</p>
+
 ## License & Credits
 
 MIT. Built on the upstream [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) (MIT) voice-assistant framework; the gauge, CAN/OBD, pages, and case are this project's own work. GT3/Retro layouts were redrawn from GT7 theme source values.
