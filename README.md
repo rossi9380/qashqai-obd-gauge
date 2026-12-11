@@ -57,7 +57,7 @@
 
 ## 快速上手
 
-> 本仓库是**源码版**：下载后需要自己编译烧录，不是下载 zip 就能直接烧的成品包。预编译固件走 GitHub Release 路线（发布后在 Releases 页下载 5 个 bin 按下表地址烧）；在 Release 出来之前，请按下面源码编译。
+> **两种用法**：① 直接下载预编译固件——到 [Releases](https://github.com/rossi9380/qashqai-obd-gauge/releases) 页下载 zip，解压出 `merged-binary.bin`，一条命令烧到 `0x0`：`esptool.py --chip esp32s3 -p /dev/ttyACM0 write-flash 0x0 merged-binary.bin`（bootloader/分区表/assets 都已合并在里面）。② 源码编译——按下面步骤自己编，烧 5 个文件。
 
 1. 按 [BOM.md](BOM.md) 买齐、按接线图接线装壳。
 2. 装 ESP-IDF **6.1**（[官方文档](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/get-started/)，不要用 5.x），编译：

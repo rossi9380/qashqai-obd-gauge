@@ -43,7 +43,7 @@
 
 ### 3.2 下载方式（源码版 / Release 路线）
 
-本仓库是**源码版**：克隆下来需要自己编译，不是下载 zip 就能直接烧。预编译固件走 GitHub Release 路线：发布后在 Releases 页下载 5 个 bin（bootloader / partition-table / ota_data_initial / xiaozhi / generated_assets），按 3.3 的地址表用 esptool 烧。在 Release 出来之前，请按下面源码编译。
+两种下载方式：① **预编译固件（推荐新手）**：到 [Releases](https://github.com/rossi9380/qashqai-obd-gauge/releases) 页下载 zip，解压出 `merged-binary.bin`（bootloader / 分区表 / ota_data / 应用 / assets 已合并成一个文件），一条命令烧到 `0x0`：`esptool.py --chip esp32s3 -p /dev/ttyACM0 write-flash 0x0 merged-binary.bin`。② **源码编译**：克隆仓库按 3.3 编译，产物 5 个 bin 按 3.4 地址表烧。
 
 ### 3.3 编译
 

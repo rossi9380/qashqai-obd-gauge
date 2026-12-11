@@ -57,7 +57,7 @@ Key points: OBD pin 16 +12V → 2A fuse → Mini560 → 5V; pin 4 ground; pin 6 
 
 ## Quick Start
 
-> This repo is **source-only**: you build and flash it yourself; it is not a ready-to-flash zip. Prebuilt firmware will be published via GitHub Releases (5 bin files, flashed at the addresses below). Until then, build from source:
+> **Two ways**: (1) Prebuilt firmware — download the zip from [Releases](https://github.com/rossi9380/qashqai-obd-gauge/releases), unzip `merged-binary.bin`, flash it at `0x0`: `esptool.py --chip esp32s3 -p /dev/ttyACM0 write-flash 0x0 merged-binary.bin` (bootloader / partition table / assets are merged in). (2) Build from source below (5 files):
 
 1. Buy the parts from [BOM_EN.md](BOM_EN.md); wire and assemble per the wiring diagrams.
 2. Install ESP-IDF **6.1** ([official docs](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/get-started/); 5.x is not supported) and build:

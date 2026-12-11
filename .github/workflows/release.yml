@@ -8,6 +8,10 @@ on:
         type: boolean
         required: true
         default: true
+  # Pushing a version tag (matching PROJECT_VER) publishes that release.
+  push:
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -32,7 +36,7 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Require the default branch for a public release
-        if: ${{ inputs.publish }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
         env:
           RELEASE_REF: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -120,7 +124,7 @@ jobs:
       - name: Verify packages, upload, and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ inputs.publish }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           OPTIONS=()

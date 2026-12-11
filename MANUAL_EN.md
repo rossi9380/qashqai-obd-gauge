@@ -43,7 +43,7 @@ Assembly: [docs/装配步骤.md](docs/装配步骤.md) (Chinese); case design: [
 
 ### 3.2 How to Get It (source / Release route)
 
-This repo is **source-only**: clone it and build; it is not a ready-to-flash zip. Prebuilt firmware will ship via GitHub Releases: download the 5 bin files (bootloader / partition-table / ota_data_initial / xiaozhi / generated_assets) and flash at the addresses in 3.4. Until a Release exists, build from source below.
+Two ways: (1) **Prebuilt firmware (easiest)**: download the zip from [Releases](https://github.com/rossi9380/qashqai-obd-gauge/releases), unzip `merged-binary.bin` (bootloader / partition table / ota_data / app / assets merged into one file), flash at `0x0`: `esptool.py --chip esp32s3 -p /dev/ttyACM0 write-flash 0x0 merged-binary.bin`. (2) **Build from source**: clone, build per 3.3, flash the 5 bin files at the addresses in 3.4.
 
 ### 3.3 Build
 
