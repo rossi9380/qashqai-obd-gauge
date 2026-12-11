@@ -139,7 +139,7 @@ jobs:
             --run-url "$RUN_URL" "${OPTIONS[@]}" > publish.log 2>&1; then
             cat publish.log
             # Surface the failure reason as an annotation (logs need auth).
-            tail -n 20 publish.log | while IFS= read -r line; do
+            tail -n 8 publish.log | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
             exit 1

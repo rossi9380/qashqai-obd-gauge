@@ -32,10 +32,32 @@ def gh_json(repository, endpoint, optional=False):
     return json.loads(result.stdout)
 
 
+def find_release(repository, tag):
+    """Find a release by tag, including drafts.
+
+    GET releases/tags/{tag} only returns published releases, so a draft
+    created earlier in publish() is invisible there (404). List instead.
+    """
+    for release in gh_json(repository, "releases?per_page=100"):
+        if release["tag_name"] == tag:
+            return release
+    return None
+
+
+def run_checked(args):
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.returncode:
+        raise RuntimeError(
+            f"{' '.join(args[:4])} failed: {result.stderr.strip()[-500:]}")
+    return result
+
+
 def preflight(repository, manifest):
     """Refuse to replace a published release or move an existing tag."""
     tag, sha = manifest["tag"], manifest["source_sha"]
-    release = gh_json(repository, f"releases/tags/{tag}", optional=True)
+    release = find_release(repository, tag)
     if release is not None:
         if not release["draft"]:
             raise ValueError(f"{tag} is already published")
@@ -163,22 +185,24 @@ def publish(repository, manifest, assets_dir, metadata_dir, run_url, make_public
         if extra:
             raise ValueError(f"Existing draft has unrelated assets: {sorted(extra)}")
     else:
-        subprocess.run([
+        run_checked([
             "gh", "release", "create", manifest["tag"], "--repo", repository,
             "--target", manifest["source_sha"], "--draft", "--title", manifest["tag"],
             "--notes-file", str(notes_path),
-        ], check=True)
-    subprocess.run([
+        ])
+    run_checked([
         "gh", "release", "edit", manifest["tag"], "--repo", repository,
         "--notes-file", str(notes_path),
-    ], check=True)
+    ])
     # Upload bounded batches so a failed upload can be resumed on the same draft.
     for start in range(0, len(files), 20):
-        subprocess.run([
+        run_checked([
             "gh", "release", "upload", manifest["tag"], "--repo", repository,
             "--clobber", *map(str, files[start:start + 20]),
-        ], check=True)
-    remote = gh_json(repository, f"releases/tags/{manifest['tag']}")
+        ])
+    remote = find_release(repository, manifest["tag"])
+    if remote is None:
+        raise ValueError("Uploaded draft release not found by tag")
     if {a["name"] for a in remote["assets"]} != set(expected):
         raise ValueError("Uploaded release asset set is incomplete")
     for asset in remote["assets"]:
@@ -189,10 +213,10 @@ def publish(repository, manifest, assets_dir, metadata_dir, run_url, make_public
         if digest and digest != "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest():
             raise ValueError(f"Uploaded asset digest mismatch: {path.name}")
     if make_public:
-        subprocess.run([
+        run_checked([
             "gh", "release", "edit", manifest["tag"], "--repo", repository,
             "--draft=false", "--latest",
-        ], check=True)
+        ])
     print(f"{'Published' if make_public else 'Prepared draft'} {manifest['tag']}: {remote['html_url']}")
 
 
