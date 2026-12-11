@@ -1,0 +1,11 @@
+# 二期合一固件分区表（16MB flash，统一布局）
+# Name,   Type, SubType,  Offset,   Size,    Flags
+nvs,      data, nvs,      0x9000,   0x4000,
+otadata,  data, ota,      0xd000,   0x2000,
+phy_init, data, phy,      0xf000,   0x1000,
+ota_0,    app,  ota_0,    0x10000,  0x400000,
+ota_1,    app,  ota_1,    0x410000, 0x400000,
+assets,   data, spiffs,   0x810000, 0x500000,
+littlefs, data, littlefs, 0xD10000, 0x100000,
+coredump, data, coredump, 0xE10000, 0x10000,
+# 剩余 0xE20000-0x1000000（1.875MB）为备用区：app 超 4MB 时可扩槽到 4.5MB

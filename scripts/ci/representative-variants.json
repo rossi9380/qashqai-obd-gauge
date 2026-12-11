@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "selection_date": "2026-12-10",
+  "selection_basis": "Single-board fork: the only board in this repo is es3n28p-gauge. The upstream multi-board representative list was removed; common-path changes select this one variant.",
+  "variants": [
+    {
+      "board": "es3n28p-gauge",
+      "name": "es3n28p-gauge",
+      "reason": "Only board in this fork; ESP32-S3, SPI LCD, Wi-Fi, I2S audio"
+    }
+  ]
+}

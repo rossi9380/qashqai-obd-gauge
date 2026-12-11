@@ -1,0 +1,1 @@
+rendered arc live -> out/fix-arc-live.ppm
