@@ -131,11 +131,19 @@ jobs:
           if [[ "$PUBLISH" == "true" ]]; then
             OPTIONS+=(--make-public)
           fi
-          python3 scripts/release.py publish \
+          if ! python3 scripts/release.py publish \
             --manifest release-metadata/release-manifest.json \
             --assets-dir release-assets \
             --metadata-dir release-metadata \
             --repository "$GITHUB_REPOSITORY" \
-            --run-url "$RUN_URL" "${OPTIONS[@]}"
+            --run-url "$RUN_URL" "${OPTIONS[@]}" > publish.log 2>&1; then
+            cat publish.log
+            # Surface the failure reason as an annotation (logs need auth).
+            tail -n 20 publish.log | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
+          cat publish.log
           echo "### ${{ needs.prepare.outputs.tag }}: ${{ needs.prepare.outputs.firmware_count }} firmware packages" >> "$GITHUB_STEP_SUMMARY"
           echo "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
