@@ -1,0 +1,17 @@
+// ============================================================
+// 联网取数任务 (2026-12-08)
+// 板子在线 (小智已连服务器) 时, 每 30 分钟取一次:
+//   天气: Open-Meteo 免 key 免费接口 (forecast + air-quality),
+//         位置优先 GPS 定位、有定位时用 GPS 坐标, 无定位用默认位置
+//         (缺省北京, 改 netfetch.cpp 里的 kDefaultLat/kDefaultLon)。
+//   家里: 公开版本默认未配置, 不连任何服务; 想接自己的服务时,
+//         在 netfetchTask 里取数并调 xiaozhiPageSetHome(h) 回填
+//         (字段见 gauge_page_xiaozhi.h 的 HomeSnapshot)。
+// 取到填 WeatherSnapshot (xiaozhiPageSetWeather);
+// 取不到不碰快照、不编数, 离线/失败时页面按 v17 规则显缓存或 "--"。
+// 独立低优先级任务 (不挡仪表 UI/音频); 只读 g_vd GPS, 不改任何全局量。
+// ============================================================
+#pragma once
+
+// 板子启动时调一次 (gaugeStartTask 里, 与 gauge/usbTxTask 并列)。
+void netfetchStartTask();
