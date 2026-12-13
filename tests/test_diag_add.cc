@@ -499,8 +499,9 @@ int main(int argc, char** argv) {
         "ui.cpp: updateSimpleTopBar exists (six-grid top bar)");
   CHECK(contains(ui, "if (g_selfTest || obdPidValid(P_RUNTIME)) {"),
         "ui.cpp: top-bar centre is runtime gated by P_RUNTIME, not GPS");
-  CHECK(contains(ui, "// 运行时间居中: >=1 小时显 H:MM, 否则 MM:SS"),
-        "ui.cpp: top-bar centre documented as runtime MM:SS/H:MM");
+  // fix20: 简表外部版顶栏 运行在左 (时间后), 不再居中
+  CHECK(contains(ui, "// 运行时间: >=1 小时 H:MM, 否则 MM:SS; obdPidValid(P_RUNTIME) 门控。"),
+        "ui.cpp: top-bar runtime documented as MM:SS/H:MM");
   // "15:41" 是运行时间 15 分 41 秒, 不是时钟错: 顶栏左侧时间走 drawGpsTime。
   CHECK(contains(ui, "drawGpsTime(timeBuf, sizeof timeBuf);"),
         "ui.cpp: top-bar left time uses drawGpsTime");

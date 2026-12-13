@@ -296,8 +296,9 @@ int main(int argc, char** argv) {
         "uiSelfTestDemo extended with mapKpa/intakeTemp");
   CHECK(contains(uiCpp, "float* oilTemp, float* cvtTemp) {"),
         "uiSelfTestDemo extended with oilTemp/cvtTemp");
-  CHECK(contains(uiCpp, "case 4: return g_selfTest ? s_demo.intakeTemp : g_vd.intakeTemp;"),
-        "simple cell 4 takes demo intakeTemp in self-test");
+  // fix20: 简表外部版格序 车速/转速/水温/电压/负荷/进气温度, 进气为 cell 5
+  CHECK(contains(uiCpp, "default: return g_selfTest ? s_demo.intakeTemp : g_vd.intakeTemp;"),
+        "simple cell 5 takes demo intakeTemp in self-test");
   CHECK(contains(uiCpp, "const float* tqHist = g_selfTest ? s_demoTqHist : s_tqHist;"),
         "Moto curve reads demo buffer in self-test");
   CHECK(contains(uiCpp, "const uint32_t histSeq = g_selfTest ? s_demoHistSeq : s_histSeq;"),

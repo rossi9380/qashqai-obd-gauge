@@ -24,14 +24,14 @@
 |---|---|---|
 | ![King](docs/screenshots/01-king.png) | ![Moto](docs/screenshots/02-moto.png) | ![Arc](docs/screenshots/03-arc.png) |
 | **0 · King** — big round tach + info column, character reacts to RPM | **1 · Moto** — motorcycle style, RPM arc + history curve | **2 · Arc** — arc RPM band + data tiles |
-| (screenshot pending) | (screenshot pending) | ![Health](docs/screenshots/05-health.png) |
+| ![Arc2](docs/screenshots/04-arc2.png) | ![Tach](docs/screenshots/05-tach.png) | ![Health](docs/screenshots/06-health.png) |
 | **3 · Arc II** — thick amber arc, cabin temp, big bottom bar | **4 · Tach** — large avatar, four expressions follow RPM | **5 · Health** — health status cards (fuel slot now shows run time) |
-| ![GPS](docs/screenshots/06-gps.png) | ![GT3](docs/screenshots/07-gt3.png) | ![Retro](docs/screenshots/08-retro.png) |
+| ![GPS](docs/screenshots/07-gps.png) | ![GT3](docs/screenshots/08-gt3.png) | ![Retro](docs/screenshots/09-retro.png) |
 | **6 · GPS** — speed, satellites, fix status | **7 · GT3** — gradient RPM arc + big center speed | **8 · Retro** — retro dial |
 | ![Simple](docs/screenshots/10-simple.png) | ![XiaoZhi](docs/screenshots/11-xiaozhi.png) | ![Diag](docs/screenshots/12-diag.png) |
 | **9 · Simple** — 2×3 data grid at a glance | **10 · XiaoZhi** — clock, weather, vehicle card (Home card unconfigured) | **11 · Diag** — system status & diagnostics |
 
-Screenshots are real on-screen frames (320×240). Pages 3 and 4 are new in this version (screenshots pending); the rest are from the previous version — layouts match current firmware, a few data tiles have changed (see the manual's page table). The old Circular and Radar pages were removed.
+Screenshots are 320×240 frames: all but the XiaoZhi page are host-rendered frames of this firmware (sample data; GPS page shown without a fix, coordinates not published); the XiaoZhi page is an on-screen frame from the previous version (city name covered, home card unconfigured by default). All 12 pages are shown; the old Circular and Radar pages were removed.
 
 ## Hardware & BOM
 
@@ -96,7 +96,7 @@ Host tests (no board needed): `bash tests/run_tests.sh`.
 
 ## Known Issues (honest list)
 
-- **This version still needs on-car verification**: it compiles on the bench and passes all host tests, but the latest build (two new pages + Health change) has not completed a road test. The previous version was verified at idle on the real car (OBD/CAN/gear/doors). Verified and unverified are kept separate; no guarantees.
+- **This version still needs on-car verification**: the redesign (King long-strip pure black, GT3 circular-dot RPM bar, new Simple/GPS layouts; Arc II redesign reverted) is flashed to the board with read-back verified and bench SHOT frames checked, but has not completed a road test. The previous version was verified at idle on the real car (OBD/CAN/gear/doors). Verified and unverified are kept separate; no guarantees.
 - **GPS fix**: module and parsing work, but the antenna must sit outside the case, ceramic side up to the sky, for several minutes in the open. Inside the case/car it may never fix.
 - **Occasional reboot after power-on**: the board may restart itself once or a few times in the first seconds, then run stably. Known, not yet root-caused away (related to heap use while building the wake-word model). Let it settle; the board is not broken.
 - **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky; diagnostics page keeps the counters. It does not affect in-car use; reopen the serial port or reset and retry.

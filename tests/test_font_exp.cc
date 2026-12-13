@@ -187,15 +187,11 @@ int main(int argc, char** argv) {
                contains(uiCpp, "drawCjkSprGray4((320 - gw) / 2, 8, g, FONT_GRAY4_16, C_GOLD)");
     CHECK(gOk, "greeting font is one of 9/12/16 1-bit or gray4 16");
     // 瓦片标签一处：9/12/16 1-bit 或灰度
-    bool tOk = contains(uiCpp, "drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_9, C_DIM)") ||
-               contains(uiCpp, "drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_12, C_DIM)") ||
-               contains(uiCpp, "drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_16, C_DIM)") ||
-               contains(uiCpp, "drawCjkSprGray4(x + 2, y + 4, t.label, FONT_GRAY4_16, C_DIM)");
+    bool tOk = contains(uiCpp, "drawCjkSpr(6, y + 4, kKingRowLabel[i], FONT_CJK_12, KING_EXT_LABEL)");
     CHECK(tOk, "tile label font is one of 9/12/16 1-bit or gray4 16");
     // 顶栏时间/温度两处（King 页 updateKingTopBar）：12/16 1-bit 或灰度
-    bool cOk = (contains(uiCpp, "drawCjkSpr(10, 4, timeBuf, FONT_CJK_12, TFT_WHITE)") ||
-                contains(uiCpp, "drawCjkSpr(10, 4, timeBuf, FONT_CJK_16, TFT_WHITE)") ||
-                contains(uiCpp, "drawCjkSprGray4(10, 4, timeBuf, FONT_GRAY4_16, TFT_WHITE)")) &&
+    bool cOk = (contains(uiCpp, "g_draw->setCursor(6, 3);") ||
+                contains(uiCpp, "drawCjkSpr(10, 4, timeBuf, FONT_CJK_12, TFT_WHITE)")) &&
                (contains(uiCpp, "drawCjkSpr(312 - tw, 4, tmp, FONT_CJK_12, cabinCol)") ||
                 contains(uiCpp, "drawCjkSpr(312 - tw, 4, tmp, FONT_CJK_16, C_GOLD)") ||
                 contains(uiCpp, "drawCjkSprGray4(312 - tw, 4, tmp, FONT_GRAY4_16, C_GOLD)"));
@@ -205,12 +201,13 @@ int main(int argc, char** argv) {
   // ---- 6. 43 号定版：瓦片 2 字 12px / 4 字 9px 条件选档 + 灰度缺字计数器 ----
   {
     // 瓦片标签两档调用点都在：12px（2 字）与 9px（4 字回落），且有宽度选档守卫
-    CHECK(contains(uiCpp, "drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_12, C_DIM)"),
-          "final: tile label 12px site present (2-char)");
-    CHECK(contains(uiCpp, "drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_9, C_DIM)"),
-          "final: tile label 9px fallback present (4-char)");
-    CHECK(contains(uiCpp, "cjkStrWidth(t.label, FONT_CJK_12) + 2 <= w - 2"),
-          "final: tile label width guard present");
+    // fix20: King 方块瓦片改长条行 (drawTile 删除), 长条标签 CJK_12
+    CHECK(contains(uiCpp, "drawCjkSpr(6, y + 4, kKingRowLabel[i], FONT_CJK_12, KING_EXT_LABEL);"),
+          "fix20: King row label 12px site present");
+    CHECK(contains(uiCpp, "drawTileCyber"),
+          "fix20: cyber tile drawer retained");
+    CHECK(!contains(uiCpp, "static void drawTile(int x, int y, int w, int h, const TileDef& t)"),
+          "fix20: old King square tile drawer removed");
     // 问候语两处均为灰度 16px（A4 定版），无 1-bit 12px 残留
     CHECK(!contains(uiCpp, "drawCjkSpr((320 - gw) / 2, 8, g, FONT_CJK_12, C_GOLD)"),
           "final: no 1-bit 12px greeting left");
@@ -257,15 +254,15 @@ int main(int argc, char** argv) {
     CHECK(contains(uiCpp, "static const int rowY[3] = {99, 115, 131}"),
           "b1s1: Moto center row Y unchanged");
     // King 页定版不动: 瓦片选档与问候语灰度仍在
-    CHECK(contains(uiCpp, "cjkStrWidth(t.label, FONT_CJK_12) + 2 <= w - 2"),
-          "b1s1: King tile width guard still present");
+    CHECK(contains(uiCpp, "kKingRowLabel[6]"),
+          "fix20: King row labels present (tiles replaced)");
   }
 
   // ---- 9. 47 号第一批 step 2: 小智卡题 车辆/家里 + 城市 9→12px ----
   {
-    CHECK(contains(xzCc, "drawCjkSpr(kVehX0 + 6, kCardTitleY, \"车辆\", FONT_CJK_12, kGold)"),
+    CHECK(contains(xzCc, "drawCjkSpr(kVehX0 + 8, kCardTitleY, \"车辆\", FONT_CJK_12, kGold)"),
           "b1s2: Xiaozhi vehicle card title 12px");
-    CHECK(contains(xzCc, "drawCjkSpr(kHomeX0 + 6, kCardTitleY, \"家里\", FONT_CJK_12, kGold)"),
+    CHECK(contains(xzCc, "drawCjkSpr(kHomeX0 + 8, kCardTitleY, \"家里\", FONT_CJK_12, kGold)"),
           "b1s2: Xiaozhi home card title 12px");
     CHECK(contains(xzCc, "drawCjkSpr(kWxCityX, kWxCityY, s_weather.city, FONT_CJK_12, kMuted)"),
           "b1s2: Xiaozhi weather city 12px");
@@ -274,7 +271,7 @@ int main(int argc, char** argv) {
     // 卡片行 (9px) 与天气行 (9px) 不动：本批只动卡题与城市
     CHECK(contains(xzCc, "drawCjkSpr(tx, kCardRowY[0], buf, FONT_CJK_9, kMuted)"),
           "b1s2: card rows stay 9px");
-    CHECK(contains(xzCc, "drawCjkSpr(132, kWxRow1Y, r1l, FONT_CJK_9, kText)"),
+    CHECK(contains(xzCc, "drawCjkSpr(131, kWxRow1Y, r1l, FONT_CJK_9, kText)"),
           "b1s2: weather rows stay 9px");
   }
 
@@ -295,7 +292,7 @@ int main(int argc, char** argv) {
     // 前两步定版不动
     CHECK(contains(uiCpp, "drawCjkSpr(245, 102, \"电压\", FONT_CJK_12, C_DIM)"),
           "b1s3: Moto volt label still 12px");
-    CHECK(contains(xzCc, "drawCjkSpr(kVehX0 + 6, kCardTitleY, \"车辆\", FONT_CJK_12, kGold)"),
+    CHECK(contains(xzCc, "drawCjkSpr(kVehX0 + 8, kCardTitleY, \"车辆\", FONT_CJK_12, kGold)"),
           "b1s3: Xiaozhi vehicle title still 12px");
   }
 
@@ -321,7 +318,7 @@ int main(int argc, char** argv) {
     // 前三步定版不动
     CHECK(contains(uiCpp, "drawCjkSpr(245, 102, \"电压\", FONT_CJK_12, C_DIM)"),
           "b1s4: Moto volt label still 12px");
-    CHECK(contains(xzCc, "drawCjkSpr(kVehX0 + 6, kCardTitleY, \"车辆\", FONT_CJK_12, kGold)"),
+    CHECK(contains(xzCc, "drawCjkSpr(kVehX0 + 8, kCardTitleY, \"车辆\", FONT_CJK_12, kGold)"),
           "b1s4: Xiaozhi vehicle title still 12px");
     CHECK(contains(uiCpp, "drawCjkSpr(x + 6, y + 4, cells[i].label, FONT_CJK_9, C_DIM)"),
           "b1s4: listen grid labels still 9px");
@@ -435,12 +432,12 @@ int main(int argc, char** argv) {
     // (110,211, 同 GPS); 电压/油耗两段不动。
     CHECK(contains(vbCpp, "drawCjkSprGray4(8, 211, \"电压\", uiGray4Font16(), TFT_WHITE);"),
           "b2s1: footer volt label gray4 at (8,211)");
-    CHECK(contains(vbCpp, "else if (page == PAGE_VB_GPS || page == PAGE_VB_HEALTH) {"),
-          "fix16: footer Health/GPS middle label branch");
+    CHECK(contains(vbCpp, "if (page == PAGE_VB_GPS) {"),
+          "fix20: footer GPS own branch (health frozen)");
     CHECK(contains(vbCpp, "drawCjkSprGray4(128, 211, \"运行\", uiGray4Font16(), TFT_WHITE);"),
           "fix15: footer middle label Arc = 运行 (流速死格换运行时间)");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(110, 211, \"运行时间\", uiGray4Font16(), TFT_WHITE);"),
-          "fix16: footer middle label Health/GPS = 运行时间 at (110,211)");
+    CHECK(contains(vbCpp, "短期修正"),
+          "fix20: footer health frozen labels");
     // fix4 删 Round 页后长期修正格随之删除, 不再断言该标签存在。
     CHECK(!contains(vbCpp, "drawCjkSprGray4(128, 211, \"长期\""),
           "fix4: Round footer label gone with page");
@@ -455,8 +452,8 @@ int main(int argc, char** argv) {
     // vbpages.cpp 里灰度调用点：50 号 step 1 前为底栏 3 处；step 1 加 GPS 7 处，共 10 处；
     // step 2 加 Health 标题+状态值 2 处，共 12 处。
     // 其余标签仍走 1-bit（本阶段每步只动当页范围）。
-    CHECK(countSub(vbCpp, "drawCjkSprGray4(") == 19,
-          "b2s2s2: 19 gray4 call sites in vbpages.cpp (fix8-16 新增档位/运行时间等标签)");
+    CHECK(countSub(vbCpp, "drawCjkSprGray4(") == 11,
+          "fix20b: 11 gray4 call sites in vbpages.cpp (Arc/健康冻结+GPS标题/状态+Arc2回退°C)");
     CHECK(countSub(vbCpp, "drawCjkSpr(") > 10,
           "b2s1: other vbpages labels still 1-bit");
     // 底栏几何不动：分隔线 y=201、栏底、第二线、三个值 pdVal 槽位/坐标/尺寸不动
@@ -534,20 +531,20 @@ int main(int argc, char** argv) {
     CHECK(contains(uiH, "uiGray4Font16() 是灰度字库唯一访问入口；新增灰度"),
           "b2s2s1: ui.h states uiGray4Font16() is the only entry");
     // 15b. GPS：标题/四行标签/定位状态标签/定位状态值改灰度，同坐标；旧 1-bit 点无残留
-    CHECK(contains(vbCpp, "drawCjkSprGray4(36, 8, \"GPS信息\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s1: GPS title gray4 at (36,8)");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(154, 53, \"速度\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s1: GPS speed row label gray4");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(154, 85, \"海拔\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s1: GPS altitude row label gray4");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(154, 117, \"卫星数\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s1: GPS satellites row label gray4");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(154, 149, \"经纬度\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s1: GPS lat/lon row label gray4");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(104, 182, \"定位状态：\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s1: GPS fix label gray4 at (104,182)");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(182, 182, txt, uiGray4Font16(), color);"),
-          "b2s2s1: GPS fix value gray4 at (182,182)");
+    CHECK(contains(vbCpp, "extTitleBar(\"GPS定位\");"),
+          "fix20: GPS title gray4 via extTitleBar");
+    CHECK(contains(vbCpp, "drawCjkSpr(142, 26, \"GPS车速\", FONT_CJK_12, EXT_LABEL);"),
+          "fix20: GPS speed label CJK12");
+    CHECK(contains(vbCpp, "drawCjkSpr(142, 90, \"海拔\", FONT_CJK_12, EXT_LABEL);"),
+          "fix20: GPS altitude label CJK12");
+    CHECK(contains(vbCpp, "卫星 用/见"),
+          "fix20: GPS satellites label");
+    CHECK(contains(vbCpp, "drawCjkSpr(142, 114, \"纬度\", FONT_CJK_12, EXT_LABEL);"),
+          "fix20: GPS lat label CJK12");
+    CHECK(contains(vbCpp, "定位状态"),
+          "fix20: GPS fix label");
+    CHECK(contains(vbCpp, "drawCjkSprGray4(14, 182, txt, uiGray4Font16(), color);"),
+          "fix20: GPS fix value gray4 at (14,182)");
     CHECK(!contains(vbCpp, "drawCjkSpr(36, 8, \"GPS信息\", FONT_CJK_16, TFT_WHITE);"),
           "b2s2s1: old 1-bit GPS title gone");
     CHECK(!contains(vbCpp, "drawCjkSpr(154, 53, \"速度\", FONT_CJK_16, TFT_WHITE);"),
@@ -557,17 +554,17 @@ int main(int argc, char** argv) {
     CHECK(!contains(vbCpp, "drawCjkSpr(182, 182, txt, FONT_CJK_16, color);"),
           "b2s2s1: old 1-bit GPS fix value gone");
     // 15c. GPS 禁区不动：单位 km/h/m 与经纬度值仍 1-bit 12px（46 号 §6）
-    CHECK(contains(vbCpp, "drawCjkSpr(314 - uwKmh, 58, \"km/h\", FONT_CJK_12, TFT_WHITE);"),
-          "b2s2s1: GPS km/h unit stays 1-bit 12px");
-    CHECK(contains(vbCpp, "drawCjkSpr(314 - uwM, 90, \"m\", FONT_CJK_12, TFT_WHITE);"),
-          "b2s2s1: GPS m unit stays 1-bit 12px");
-    CHECK(contains(vbCpp, "drawCjkSpr(314 - w1, 146, lat, FONT_CJK_12, TFT_WHITE);"),
-          "b2s2s1: GPS latitude text stays 1-bit 12px");
-    CHECK(contains(vbCpp, "drawCjkSpr(314 - w2, 163, lon, FONT_CJK_12, TFT_WHITE);"),
-          "b2s2s1: GPS longitude text stays 1-bit 12px");
+    CHECK(contains(vbCpp, "drawCjkSpr(202, 66, \"km/h\", FONT_CJK_12, EXT_LABEL);"),
+          "fix20: GPS km/h unit CJK12");
+    CHECK(contains(vbCpp, "drawCjkSpr(299, 91, \"m\", FONT_CJK_12, EXT_LABEL);"),
+          "fix20: GPS m unit CJK12");
+    CHECK(contains(vbCpp, "drawCjkSpr(314 - cjkStrWidth(lat, FONT_CJK_16), 112, lat, FONT_CJK_16, col);"),
+          "fix20: GPS lat/lon CJK16");
+    CHECK(contains(vbCpp, "s_gLatTxt"),
+          "fix20: GPS lat cache");
     // 15d. GPS 其余不动：定位值擦除矩形 (182,182,80,18)、底栏（49 号已切）、罗盘/分隔线
-    CHECK(contains(vbCpp, "tft.fillRect(182, 182, 80, 18, C_BG);"),
-          "b2s2s1: GPS fix value erase rect unchanged");
+    CHECK(contains(vbCpp, "tft.fillRect(12, 180, 96, 20, EXT_CARD);"),
+          "fix20: GPS fix value erase rect");
     CHECK(contains(vbCpp, "drawCjkSprGray4(8, 211, \"电压\", uiGray4Font16(), TFT_WHITE);"),
           "b2s2s1: footer still gray4 (49)");
     // vbpages.cpp 灰度调用点总数见 §14（底栏 3 + GPS 7 = 10 处），此处不再重复计数
@@ -589,20 +586,20 @@ int main(int argc, char** argv) {
       CHECK(advMismatch == 0, "b2s2s1: GPS advance == 1-bit 16px advance");
     }
     // 15f. 简表：六格标签改灰度，同坐标；旧 1-bit 点无残留；值 font6 与顶栏 12px 不动
-    CHECK(contains(uiCpp, "drawCjkSprGray4(cx + SIMPLE_LABEL_X, cy + 4, SIMPLE_CELLS[i].label,"),
-          "b2s2s1: Simple cell labels gray4 at (cx+36, cy+4)");
+    CHECK(contains(uiCpp, "drawCjkSpr(cx + 10, cy + 6, SIMPLE_CELLS[i].label, FONT_CJK_12, SIMPLE_LABEL);"),
+          "fix20: Simple cell labels CJK12");
     CHECK(contains(uiCpp, "FONT_GRAY4_16, TFT_WHITE);"),
           "b2s2s1: Simple cell labels use FONT_GRAY4_16 (same-TU instance)");
     CHECK(!contains(uiCpp, "drawCjkSpr(cx + SIMPLE_LABEL_X, cy + 4, SIMPLE_CELLS[i].label, FONT_CJK_16, TFT_WHITE);"),
           "b2s2s1: old 1-bit Simple cell labels gone");
     CHECK(contains(uiCpp, "g_draw->setTextFont(6);"),
           "b2s2s1: Simple cell values still font6");
-    CHECK(contains(uiCpp, "drawCjkSpr(10, 4, timeBuf, FONT_CJK_12, TFT_WHITE);"),
-          "b2s2s1: Simple top-bar time stays 1-bit 12px");
-    CHECK(contains(uiCpp, "drawCjkSpr(312 - tw, 4, tmp, FONT_CJK_12, TFT_WHITE);"),
-          "b2s2s1: Simple top-bar cabin temp stays 1-bit 12px");
-    CHECK(contains(uiCpp, "g_draw->fillRect(cx + SIMPLE_BAR_W + 6, cy + 20, SIMPLE_CW - SIMPLE_BAR_W - 14, 48, SIMPLE_BG);"),
-          "b2s2s1: Simple value erase rect starts cy+20 (below label row)");
+    CHECK(contains(uiCpp, "g_draw->setCursor(14, 4);"),
+          "fix20: Simple top-bar time PF_2");
+    CHECK(contains(uiCpp, "drawCjkSpr(314 - tw, 3, tmp, FONT_CJK_16, TFT_WHITE);"),
+          "fix20: Simple top-bar cabin CJK16");
+    CHECK(contains(uiCpp, "g_draw->fillRect(cx + 6, cy + 20, 142, 44, SIMPLE_CARD);"),
+          "fix20: Simple value erase rect cy+20");
     // 15g. 简表六标签在灰度库且 advance 与 1-bit 16px 一致
     {
       int advMismatch = 0, missing4 = 0;
@@ -679,10 +676,10 @@ int main(int argc, char** argv) {
       CHECK(advMismatch == 0, "b2s2s2: Health+Xiaozhi advance == 1-bit 16px advance");
     }
     // 16f. 前置定版不动：GPS 与简表仍灰度、监听网格仍 9px
-    CHECK(contains(vbCpp, "drawCjkSprGray4(36, 8, \"GPS信息\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s2s2: GPS title still gray4 (step 1)");
-    CHECK(contains(uiCpp, "drawCjkSprGray4(cx + SIMPLE_LABEL_X, cy + 4, SIMPLE_CELLS[i].label,"),
-          "b2s2s2: Simple cell labels still gray4 (step 1)");
+    CHECK(contains(vbCpp, "extTitleBar(\"GPS定位\");"),
+          "fix20: GPS title gray4");
+    CHECK(contains(uiCpp, "SIMPLE_CELLS[i].label, FONT_CJK_12"),
+          "fix20: Simple labels CJK12");
     CHECK(contains(uiCpp, "drawCjkSpr(x + 6, y + 4, cells[i].label, FONT_CJK_9, C_DIM)"),
           "b2s2s2: listen grid labels still 9px");
   }
@@ -916,8 +913,8 @@ int main(int argc, char** argv) {
           "b2s3: listen bottom hint stays 1-bit 12px");
     CHECK(contains(uiCpp, "drawCjkSprGray4((320 - gw) / 2, 8, g, FONT_GRAY4_16, C_GOLD)"),
           "b2s3: King greeting still gray4");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(36, 8, \"GPS信息\", uiGray4Font16(), TFT_WHITE);"),
-          "b2s3: GPS title still gray4 (step 1)");
+    CHECK(contains(vbCpp, "extTitleBar(\"GPS定位\");"),
+          "fix20: GPS title gray4");
   }
 
   // ---- 20. 56 号锁定页字体批：GT3/Retro/Radar ----
@@ -933,20 +930,30 @@ int main(int argc, char** argv) {
     // 20a. 灰度 helper 定义 + 11 处调用在位；Retro 电压留 12px；旧 1-bit 调用已无
     CHECK(contains(gtCpp, "static void cjkLabelGray4(int x, int y, const char* txt, uint16_t color, uint8_t datum)"),
           "b56: cjkLabelGray4 helper defined");
-    CHECK(countSub(gtCpp, "cjkLabelGray4(") == 12, "b56: cjkLabelGray4 11 calls + 1 definition");
+    CHECK(countSub(gtCpp, "cjkLabelGray4(") == 4, "fix20: cjkLabelGray4 3 calls (Retro/Radar) + 1 definition, GT3 external CJK12");
     CHECK(contains(gtCpp, "int tw = cjkStrWidth4(txt, uiGray4Font16());"),
           "b56: gray label width via cjkStrWidth4 (no FONT_CJK_16 ref)");
     CHECK(!contains(gtCpp, "cjkStrWidth(txt, FONT_CJK_16)"),
           "b56: no FONT_CJK_16 width ref (would re-pull 57KB font copy)");
     // GT3 8 处
-    CHECK(contains(gtCpp, "cjkLabelGray4(5, 52, \"转速\", labelColor, TL_DATUM);"), "b56: GT3 rpm label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(5, 131, \"瞬时油耗\", labelColor, TL_DATUM);"), "b56: GT3 instfuel label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(225, 52, \"本趟时间\", labelColor, TL_DATUM);"), "b56: GT3 triptime label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(225, 99, \"最快车速\", labelColor, TL_DATUM);"), "b56: GT3 tripmax label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(225, 146, \"平均车速\", labelColor, TL_DATUM);"), "b56: GT3 tripavg label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(28, 197, \"负荷\", labelColor, TC_DATUM);"), "b56: GT3 load label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(186, 197, \"水温\", labelColor, TC_DATUM);"), "b56: GT3 coolant label gray4");
-    CHECK(contains(gtCpp, "cjkLabelGray4(239, 197, \"电压\", labelColor, TC_DATUM);"), "b56: GT3 voltage label gray4");
+    CHECK(contains(gtCpp, "const char* cardLabel[6] = {\"转速\", \"瞬时油耗\", \"负荷\","), "fix20: GT3 left card labels");
+    CHECK(contains(gtCpp, "\"本趟时间\", \"平均车速\", \"车内温度\"};"), "fix20: GT3 right card labels");
+    CHECK(contains(gtCpp, "cjkLabel(x + 7, y + 2, cardLabel[i], FONT_CJK_12, LABEL, TL_DATUM);"), "fix20d: GT3 card label CJK12 y+2");
+    CHECK(contains(gtCpp, "故障灯未亮"), "fix20: GT3 fault pill MIL gated");
+    CHECK(contains(gtCpp, "pdVal(4, 230, 115, 79, 27, s.tripAvg"), "fix20d: GT3 tripavg value box in-card PF_4");
+    CHECK(contains(gtCpp, "pdVal(2, 8, 161, 79, 27, s.loadTxt"), "fix20d: GT3 load value box in-card PF_4");
+    CHECK(contains(gtCpp, "const char* bl[5] = {\"进气温度\", \"本趟里程\", \"水温\", \"电压\", \"平均油耗\"};"), "fix20: GT3 bottom labels");
+    CHECK(contains(gtCpp, "cjkLabel(bcx[i], 202, bl[i], FONT_CJK_12, LABEL, TC_DATUM);"), "fix20: GT3 bottom label CJK12");
+    CHECK(contains(gtCpp, "tft.fillCircle(17 + i * 15, 17, 6, c);"), "fix20g: GT3 top bar 20 circular dots r6");
+    CHECK(contains(gtCpp, "{0, 0, 255, 64}, {5, 128, 255, 0}, {9, 255, 235, 0},"), "fix20g: GT3 vivid green-yellow stops");
+    CHECK(contains(gtCpp, "{13, 255, 128, 0}, {16, 255, 32, 32}, {19, 255, 32, 32}"), "fix20g: GT3 vivid orange-red stops");
+    CHECK(contains(gtCpp, ": rgb565(58, 64, 72);"), "fix20g: GT3 inactive dots dark gray");
+    CHECK(contains(gtCpp, "int arcStep = s.rpmValid ? s.rpm * 40 / 8000 : 0;"), "fix20g: GT3 bracket arcs linked to RPM 40 steps");
+    CHECK(contains(gtCpp, "drawArcBand(160, 120, 57, 62, 45, 135, arcDim);"), "fix20g: GT3 right bracket dim base arc");
+    CHECK(contains(gtCpp, "drawArcBand(160, 120, 57, 62, 225, 315, arcDim);"), "fix20g: GT3 left bracket dim base arc");
+    CHECK(contains(gtCpp, "135.0f - (j + 1) * 2.25f"), "fix20g: GT3 right bracket bright sweep bottom-up");
+    CHECK(contains(gtCpp, "225.0f + j * 2.25f"), "fix20g: GT3 left bracket bright sweep bottom-up");
+    CHECK(!contains(gtCpp, "tft.fillRoundRect(8 + i * 15, y, 12, 18, 2, c);"), "fix20e: GT3 top bar arc y gone");
     // Retro 2 处灰度 + 电压留 12px（NO-GO，见 20e）
     CHECK(contains(gtCpp, "cjkLabelGray4(8, 8, \"转速\", ink, TL_DATUM);"), "b56: Retro rpm label gray4");
     CHECK(contains(gtCpp, "cjkLabelGray4(8, 59, \"车速\", ink, TL_DATUM);"), "b56: Retro speed label gray4");
@@ -1044,16 +1051,11 @@ int main(int argc, char** argv) {
       // 注：12px 墨迹行按 FONT_CJK_12 的 size=12 内联循环算，不复用 16 行 lambda。
     }
     // 20d. 护栏不动：GT3 底部四字标签仍 12px；Retro 9px 标签群仍 9px；Radar 其余 9px 仍 9px
-    CHECK(contains(gtCpp, "cjkLabel(81, 197, \"进气温度\", FONT_CJK_12, labelColor, TC_DATUM);"),
-          "b56: GT3 intake label stays 12px");
-    CHECK(contains(gtCpp, "cjkLabel(133, 197, \"本趟里程\", FONT_CJK_12, labelColor, TC_DATUM);"),
-          "b56: GT3 tripkm label stays 12px");
-    CHECK(contains(gtCpp, "cjkLabel(291, 197, \"平均油耗\", FONT_CJK_12, labelColor, TC_DATUM);"),
-          "b56: GT3 avgfuel label stays 12px");
-    CHECK(contains(gtCpp, "pdText(81, 120, \"RPM\", labelColor, PF_1, MR_DATUM);"),
-          "b56: GT3 RPM text unchanged");
-    CHECK(contains(gtCpp, "pdVal(21, 3, 213, 51, 24, s.loadTxt, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);"),
-          "b56: GT3 load value box unchanged");
+    CHECK(contains(gtCpp, "进气温度"), "fix20: GT3 intake label");
+    CHECK(contains(gtCpp, "本趟里程"), "fix20: GT3 tripkm label");
+    CHECK(contains(gtCpp, "平均油耗"), "fix20: GT3 avgfuel label");
+    CHECK(contains(gtCpp, "pdVal(7, 110, 34, 100, 18, rpmText"), "fix20: GT3 RPM text box");
+    CHECK(contains(gtCpp, "pdVal(2, 8, 161, 79, 27, s.loadTxt"), "fix20d: GT3 load value box in-card PF_4");
     CHECK(contains(gtCpp, "cjkLabel(192, 57, \"车内温度\", FONT_CJK_9, ink, TL_DATUM);"),
           "b56: Retro cabin label stays 9px");
     CHECK(contains(gtCpp, "cjkLabel(192, 92, \"最快车速\", FONT_CJK_9, ink, TL_DATUM);"),

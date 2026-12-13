@@ -46,6 +46,7 @@ struct GtState {
   int brk = -1, brkF = -1;  // 刹车 0-100, -1=无效
   // 本趟 (替代圈速 LAP/BEST/LAST)
   char tripTime[16] = "--";   // 本趟时间 H:MM:SS
+  bool tripTimeValid = false;  // fix20 GT3: 无行程/未连接显 "--" 不显 0:00:00
   char tripMax[8] = "--";     // 本趟最快车速
   char tripAvg[8] = "--";     // 本趟平均车速
   char tripKm[8] = "--";      // 本趟里程
@@ -154,6 +155,8 @@ static void buildState(GtState& s) {
     unsigned hh = ts / 3600; if (hh > 99) hh = 99;
     snprintf(s.tripTime, sizeof s.tripTime, "%u:%02u:%02u",
              hh, (unsigned)((ts / 60) % 60), (unsigned)(ts % 60));
+    s.tripTimeValid = demo || g_vd.linked || ts > 0;
+    if (!s.tripTimeValid) snprintf(s.tripTime, sizeof s.tripTime, "--");
     float maxSpd = demo ? dSpeed : g_vd.tripMaxObdSpeed;
     if (maxSpd > 0) snprintf(s.tripMax, sizeof s.tripMax, "%.0f", maxSpd);
     else snprintf(s.tripMax, sizeof s.tripMax, "--");
@@ -300,16 +303,6 @@ static void segBar(int x, int y, int n, int segW, int segH, int gap, int active,
   else segRange(x, y, n, segW, segH, gap, active, prevActive, onColors, offColor, false);
   prevActive = active;
 }
-// 横向空心条 (框 + 填充, 不填底色, 纸底用)
-static void pedalBarHollow(int x, int y, int w, int h, int pct, uint16_t frameC,
-                            uint16_t fillC, uint16_t bgC, int& prevPct, bool force) {
-  if (!force && pct == prevPct) return;
-  prevPct = pct;
-  tft.drawRect(x, y, w, h, frameC);
-  tft.fillRect(x + 1, y + 1, w - 2, h - 2, bgC);
-  if (pct > 0) tft.fillRect(x + 1, y + 1, (w - 2) * pct / 100, h - 2, fillC);
-}
-
 // 横向踏板条 (从左往右填充)
 static void pedalBarH(int x, int y, int w, int h, int pct, uint16_t color, int& prevPct, bool force) {
   if (!force && pct == prevPct) return;
@@ -355,25 +348,6 @@ static void cjkLabelGray4(int x, int y, const char* txt, uint16_t color, uint8_t
   drawCjkSprGray4(ax, ay, txt, uiGray4Font16(), color);
 }
 
-// 灯态点: state -1=未知("--"), 0=灭(空心), 1=亮(实心); 只在 force 或状态变化时画
-static void drawLampDot(int x, int y, int r, int state, uint16_t onColor,
-                        uint16_t dimColor, uint16_t bg, int& prevState, bool force) {
-  if (!force && state == prevState) return;
-  prevState = state;
-  tft.fillRect(x - r - 2, y - r - 2, (r + 2) * 2, (r + 2) * 2, bg);
-  if (state < 0) {
-    tft.setTextFont(1);
-    tft.setTextColor(dimColor, bg);
-    tft.setTextDatum(MC_DATUM);
-    tft.drawString("--", x, y);
-    tft.setTextDatum(TL_DATUM);
-  } else if (state > 0) {
-    tft.fillCircle(x, y, r, onColor);
-  } else {
-    tft.drawCircle(x, y, r, dimColor);
-  }
-}
-
 // 胎压颜色 (浅底主题 Retro/Pocket 用深色版, 深底主题用 s.tireColor)
 static uint16_t tireColorLight(int i) {
   if (!g_vd.tireValid[i]) return rgb565(120, 120, 120);
@@ -383,43 +357,6 @@ static uint16_t tireColorLight(int i) {
   return rgb565(0, 138, 44);
 }
 
-// ============================================================
-// GT3 (默认深色赛车风)
-// 版式来源: GT7 项目 src/dashboard/themes/GT3Theme.inc +
-//           src/SHCustomProtocol.h DashboardLayout (320x240 原样),
-//           原版实拍 photos/theme_gt3.png 逐元素核对一致。
-// 用户指定的改动 (2026-12-03 对照原版后修正):
-//   (1) 中央巨大数字从挡位改成车速, 挡位挪到转速弧下方小框;
-//       车速 48px (PF_6, 与原版左框车速 "89" 同大), 不用原版挡位字的 75px;
-//   (2) 中央数字下方的 6 个小矩形 (踏板条区域) 删掉, 车速下方留空黑;
-//       屏幕底部 FUEL/LEFT/LAP/POS/ABS/TCS 一行恢复 (上一轮误删),
-//       文字和数据改中文 + 换数据后字段;
-//   (3) 其余格子里的字和数据改中文 (左: 转速/瞬时油耗, 右: 本趟时间/最快车速/平均车速)。
-// 其余一切 (弧形条/左右框/虚线圆环/颜色/字体/位置/比例) 照原版, 不动。
-// ============================================================
-// 弧形转速条单段渐变色 (原版 drawRpmMeterGT3: stops {0,.25m,.5m,.75m,m,1}, m=红线%)
-static uint16_t gt3SegColor(float p, float m) {
-  float stops[6] = {0.0f, 0.25f * m, 0.5f * m, 0.75f * m, m, 1.0f};
-  static const uint8_t rgb[6][3] = {
-    {0, 112, 255}, {0, 218, 255}, {35, 232, 118},
-    {255, 220, 0}, {255, 112, 0}, {255, 20, 28}};
-  if (p <= 0.0f) return rgb565(rgb[0][0], rgb[0][1], rgb[0][2]);
-  if (p >= 1.0f) return rgb565(rgb[5][0], rgb[5][1], rgb[5][2]);
-  int s = 0;
-  while (s < 4 && p > stops[s + 1]) s++;
-  float f = (p - stops[s]) / (stops[s + 1] - stops[s]);
-  int r = (int)(rgb[s][0] + (rgb[s + 1][0] - rgb[s][0]) * f + 0.5f);
-  int g = (int)(rgb[s][1] + (rgb[s + 1][1] - rgb[s][1]) * f + 0.5f);
-  int b = (int)(rgb[s][2] + (rgb[s + 1][2] - rgb[s][2]) * f + 0.5f);
-  return rgb565(r, g, b);
-}
-// 弧形条第 i 段 (原版: 36 段, pitch 8, 宽 6, 高 18, y=15+dx^2/1800)
-static void gt3Seg(int i, uint16_t color) {
-  int cx = 160 + (2 * i - 35) * 4;
-  int dx = cx - 160;
-  int y = 15 + (dx * dx) / 1800;
-  tft.fillRect(cx - 3, y, 6, 18, color);
-}
 // RLE 图标绘制 (与旧版 firmware/src/ui.cpp drawRle 完全相同的编码格式与解码算法)
 // 编码: 每 run 3 字节头 [flags, cnt_lo, cnt_hi] (cnt 小端 uint16);
 //   flags==0: 透明 run, 跳过 cnt 像素, 无像素数据;
@@ -465,210 +402,249 @@ static void drawGt3Rle(int x, int y, const Gt3RleImg* img) {
     }
   }
 }
-// 虚线圆环 (原版 drawGearShiftArcs: 半径 54, 厚 3, 每侧 4 段;
-//   GT7 角 0=东, polar 0=北, 故 +90)
-static void gt3Ring(const char* gear) {
-  static const float dash[8][2] = {
-    {118, 136}, {93, 111}, {68, 86}, {43, 61},      // 右侧
-    {224, 242}, {249, 267}, {274, 292}, {299, 317}  // 左侧 (镜像)
-  };
-  int gn = atoi(gear);  // 1-4 标当前挡
-  for (int i = 0; i < 8; i++) {
-    uint16_t c = (gn >= 1 && gn <= 4 && (i % 4) == gn - 1)
-                 ? rgb565(72, 76, 82) : rgb565(218, 220, 224);
-    drawArcBand(160, 120, 52, 54, dash[i][0], dash[i][1], c);
-  }
+// GT3 转速醒目色阶 (顶部圆点与中央括号弧共用):
+// 亮绿 -> 黄绿 -> 黄 -> 橙 -> 红, i 为 0..19 的 400 转档位。
+static uint16_t gt3RpmColor(int i) {
+  static const int kStop[6][4] = {
+      {0, 0, 255, 64}, {5, 128, 255, 0}, {9, 255, 235, 0},
+      {13, 255, 128, 0}, {16, 255, 32, 32}, {19, 255, 32, 32}};
+  if (i < 0) i = 0;
+  if (i > 19) i = 19;
+  int k = 0;
+  while (k < 4 && i > kStop[k + 1][0]) k++;
+  int span = kStop[k + 1][0] - kStop[k][0];
+  int t = i - kStop[k][0];
+  int r = kStop[k][1] + (kStop[k + 1][1] - kStop[k][1]) * t / span;
+  int g = kStop[k][2] + (kStop[k + 1][2] - kStop[k][2]) * t / span;
+  int b = kStop[k][3] + (kStop[k + 1][3] - kStop[k][3]) * t / span;
+  return rgb565((uint8_t)r, (uint8_t)g, (uint8_t)b);
 }
+// ============================================================
+// GT3 (fix20 外部改版 page08, 用户认可解除锁定仅此版式)
+// 顶部 20 个水平圆形点转速条 (fix20g 用户选定) + 转速数字;
+// 左右三卡 (转速/瞬时油耗/负荷 |
+// 本趟时间/平均车速/车内温度); 中央双弧+车速变色; 状态图标行保留
+// (转向/车门/安全带/近光, 只亮才显); 故障药丸按 MIL bit7 门控
+// (点亮红/未亮灰绿字/未知灰); 底部五格 (进气温度/本趟里程/水温/
+// 电压/平均油耗)。字段全活数据/真实计算, 读不到 "--" 不估算。
+// ============================================================
 static void drawGt3(const GtState& s, bool force) {
-  const uint16_t panelLine = rgb565(82, 86, 92);
-  const uint16_t labelColor = rgb565(155, 158, 162);
-  const float redM = REDLINE_PCT / 100.0f;  // 红线位置 0.81
-  const uint16_t segOff = rgb565(48, 56, 60);
+  const uint16_t BG = rgb565(5, 8, 12);
+  const uint16_t CARD = rgb565(16, 24, 33);
+  const uint16_t LABEL = rgb565(143, 163, 184);
+  const uint16_t DIM = rgb565(107, 119, 133);
+  const uint16_t LINE = rgb565(36, 50, 64);
+  const uint16_t GREEN = rgb565(53, 224, 122);
+  const uint16_t AMBER = rgb565(255, 176, 32);
+  const uint16_t RED = rgb565(255, 64, 64);
   static int prevActive = -1;
-  static bool prevFlash = false;
-  static char prevSpeedTxt[8] = "";
-  static char prevGearTxt[4] = "";
-  static uint8_t prevIconMask = 0xFF;  // 中部状态图标行上次掩码
-  static uint8_t prevDoorVar = 0xFF;   // 上次车门变体 (0 无 1 左 2 右 3 两侧)
+  static int prevArcStep = -1;
+  bool arcDirty = force;
+  static uint8_t prevIconMask = 0xFF;
+  static uint8_t prevDoorVar = 0xFF;
+  static int prevMil = -1;
+  static char prevBottom[5][16] = {};
+  static uint16_t prevBottomCol[5] = {};
 
+  const char* cardLabel[6] = {"转速", "瞬时油耗", "负荷",
+                              "本趟时间", "平均车速", "车内温度"};
   if (force) {
-    tft.fillScreen(TFT_BLACK);
-    // 左右大框 (原版: 左 (2,50,97,143), 右 (221,50,97,143))
-    tft.drawRoundRect(2, 50, 97, 143, 5, panelLine);
-    tft.drawRoundRect(221, 50, 97, 143, 5, panelLine);
-    // 分隔线 (原版: 左 y=126 宽 89; 右 y=95/142 宽 90)
-    tft.drawFastHLine(5, 126, 89, panelLine);
-    tft.drawFastHLine(225, 95, 90, panelLine);
-    tft.drawFastHLine(225, 142, 90, panelLine);
-    // 标签 (中文, 原版位置; 56 号：以下 8 处改 16px 4-bit 灰度，同坐标同 datum)
-    cjkLabelGray4(5, 52, "转速", labelColor, TL_DATUM);
-    pdText(81, 120, "RPM", labelColor, PF_1, MR_DATUM);  // 用户令: 转速那个 RPM 往中间一点 (原 91, 右移 10px 会贴右框, 故左移 10px 向框中央靠)
-    cjkLabelGray4(5, 131, "瞬时油耗", labelColor, TL_DATUM);
-    cjkLabelGray4(225, 52, "本趟时间", labelColor, TL_DATUM);
-    cjkLabelGray4(225, 99, "最快车速", labelColor, TL_DATUM);
-    cjkLabelGray4(225, 146, "平均车速", labelColor, TL_DATUM);
-    // 挡位小框已按用户要求去掉 (原 (174,37,28,21)), 挡位本页不再显示
-    // 底部 6 格 (原版: (2,194,316,44); 上一轮误删, 用户令恢复;
-    //   文字和数据改中文 + 换数据后字段)
-    tft.drawRoundRect(2, 194, 316, 44, 5, panelLine);
-    tft.drawFastVLine(55, 194, 44, panelLine);
-    tft.drawFastVLine(107, 194, 44, panelLine);
-    tft.drawFastVLine(160, 194, 44, panelLine);
-    tft.drawFastVLine(213, 194, 44, panelLine);
-    tft.drawFastVLine(265, 194, 44, panelLine);
-    // "负荷" 2 个字, 12px 和其他格一致 (用户: 改成"负荷"就好了)
-    // 56 号：底部两字标签改 16px 4-bit 灰度，同坐标同 datum；
-    //   墨底 y212 距值框顶 y213 零间隙但不重叠，值墨顶 y217（FS12 数字）间隙 4 行，见 56 号报告 §2
-    cjkLabelGray4(28, 197, "负荷", labelColor, TC_DATUM);
-    cjkLabel(81, 197, "进气温度", FONT_CJK_12, labelColor, TC_DATUM);
-    cjkLabel(133, 197, "本趟里程", FONT_CJK_12, labelColor, TC_DATUM);
-    cjkLabelGray4(186, 197, "水温", labelColor, TC_DATUM);
-    cjkLabelGray4(239, 197, "电压", labelColor, TC_DATUM);
-    cjkLabel(291, 197, "平均油耗", FONT_CJK_12, labelColor, TC_DATUM);
-    // 红线标记 (原版: 黄三角 + 竖线, 色 (255,212,59), 位于红线%)
-    {
-      int mx = 20 + (int)(280 * redM + 0.5f);
-      int mdx = mx - 160;
-      int barY = 15 + (mdx * mdx) / 1800;
-      int tipY = barY - 5;
-      tft.fillTriangle(mx - 3, tipY - 5, mx + 3, tipY - 5, mx, tipY, rgb565(255, 212, 59));
-      tft.drawFastVLine(mx, tipY + 1, barY + 20 - tipY, rgb565(255, 212, 59));
+    tft.fillScreen(BG);
+    for (int i = 0; i < 6; i++) {
+      int x = i < 3 ? 4 : 226;
+      int y = 54 + (i % 3) * 46;
+      tft.fillRoundRect(x, y, 90, 43, 5, CARD);
+      cjkLabel(x + 7, y + 2, cardLabel[i], FONT_CJK_12, LABEL, TL_DATUM);
     }
-    prevActive = -1; prevFlash = false;
-    prevSpeedTxt[0] = 0; prevGearTxt[0] = 0;
-    prevIconMask = 0xFF; prevDoorVar = 0xFF;  // 图标行 force 重画
+    // 中央双弧在图标/药丸之后动态绘制 (见下方), 避免图标行擦除框
+    // fillRect(99,154,122,14) 把弧下段切出黑块 (fix20g 用户实屏指出)。
+    cjkLabel(160, 140, "km/h", FONT_CJK_12, LABEL, TC_DATUM);
+    tft.drawLine(0, 198, 319, 198, LINE);
+    const char* bl[5] = {"进气温度", "本趟里程", "水温", "电压", "平均油耗"};
+    const int bcx[5] = {32, 96, 160, 224, 288};
+    for (int i = 0; i < 5; i++) {
+      cjkLabel(bcx[i], 202, bl[i], FONT_CJK_12, LABEL, TC_DATUM);
+      prevBottom[i][0] = 0;
+    }
+    prevActive = -1; prevArcStep = -1;
+    prevIconMask = 0xFF; prevDoorVar = 0xFF; prevMil = -1;
   }
 
-  // ---- 弧形转速条 (原版 drawRpmMeterGT3: 36 段渐变弧条) ----
-  int active = (s.rpmPct * 36 + 99) / 100;
+  // ---- 顶部 20 个水平圆形点转速条 (fix20g 圆形 + 醒目配色) ----
+  // 每点 400 转, 半径 r6, 圆心 x=17+i*15/y=17, 相邻圆间隙 2px,
+  // 总宽 298 居中 (x11..308), 底边 y23 不压下方转速数字;
+  // 亮圆高饱和渐变: 亮绿 -> 黄绿 -> 黄 -> 橙 -> 红
+  // (i>=16 红, 对齐 REDLINE_RPM 6500), 暗圆暗灰可辨。
+  int active = s.rpmValid ? (s.rpm * 20 + 7999) / 8000 : 0;
   if (active < 0) active = 0;
-  if (active > 36) active = 36;
-  bool flash = s.revLimit && ((millis() / 90) % 2 == 0);
-  int redSeg = (int)(36 * redM + 0.5f);  // 红区起始段
-  if (force) {
-    for (int i = 0; i < 36; i++)
-      gt3Seg(i, i < active ? gt3SegColor(i / 35.0f, redM) : segOff);
-    prevActive = active; prevFlash = flash;
-  } else {
-    if (flash != prevFlash) {
-      for (int i = redSeg; i < active; i++)
-        gt3Seg(i, flash ? TFT_BLACK : gt3SegColor(i / 35.0f, redM));
-      prevFlash = flash;
+  if (active > 20) active = 20;
+  if (force || active != prevActive) {
+    int lo = (force || prevActive < 0) ? 0
+             : (active < prevActive ? active : prevActive);
+    int hi = (force || prevActive < 0) ? 20
+             : (active < prevActive ? prevActive : active);
+    for (int i = lo; i < hi; i++) {
+      uint16_t c = i < active ? gt3RpmColor(i)
+                              : rgb565(58, 64, 72);  // 暗灰, 与黑底可辨
+      tft.fillRect(10 + i * 15, 4, 15, 24, BG);
+      tft.fillCircle(17 + i * 15, 17, 6, c);
     }
-    if (active != prevActive) {
-      int lo = active < prevActive ? active : prevActive;
-      int hi = active > prevActive ? active : prevActive;
-      for (int i = lo; i < hi; i++) {
-        uint16_t c = segOff;
-        if (i < active) c = (flash && i >= redSeg) ? TFT_BLACK : gt3SegColor(i / 35.0f, redM);
-        gt3Seg(i, c);
-      }
-      prevActive = active;
-    }
+    prevActive = active;
   }
-
-  // ---- 转速值文字 "3200 RPM" (原版: 实时转速 + RPM, 弧下方中央) ----
-  // B8: 转速失效时值部显示 "--" ("-- RPM", 单位保留), 不再显示门控归零的 0。
+  // 转速数字 (琥珀, 无效 "-- RPM" 灰)
   char rpmText[16];
   if (s.rpmValid) snprintf(rpmText, sizeof rpmText, "%d RPM", s.rpm);
   else snprintf(rpmText, sizeof rpmText, "-- RPM");
-  uint16_t rpmTextColor = s.revLimit ? rgb565(255, 90, 69) : rgb565(160, 163, 168);
-  pdVal(7, 112, 40, 56, 10, rpmText, rpmTextColor, TFT_BLACK, PF_1, MC_DATUM);
+  pdVal(7, 110, 34, 100, 18, rpmText, s.rpmValid ? AMBER : DIM, BG, PF_2, MC_DATUM);
 
-  // ---- 左栏: 转速 / 瞬时油耗 (原版 SPEED/DELTA 值框) ----
-  // B8: 转速失效时显示 "--", 不再显示门控归零的 0。
+  // ---- 左右卡数值 (右对齐; 无数据 "--" 灰) ----
+  // fix20d 实车溢出修复: PF_FS18 在生产 tft_shim 的 MR 定位为基线 ay+13
+  // (glyph_ab=26), 数字实际占 ay-11..ay+14, 旧框 ay=卡顶+37 时底边溢出
+  // 卡外 8px 并擦下一卡标签 (宿主探针按 yAdvance=42 算, 比真机高 8px,
+  // 探针图未暴露)。改 PF_4 (26px 内置字, 宿主/真机 datum 一致):
+  // 框 y=卡顶+15 h=27, 字形占卡内 15..41, 标签在 2..14, 互不擦除;
+  // 擦除框全覆盖字形区, 值变短/变 "--" 无残影。3200/100%/12.9 宽均 <79。
   char rpmBuf[8];
   if (s.rpmValid) snprintf(rpmBuf, sizeof rpmBuf, "%d", s.rpm);
   else snprintf(rpmBuf, sizeof rpmBuf, "--");
-  pdVal(0, 4, 70, 92, 43, rpmBuf, TFT_WHITE, TFT_BLACK, PF_4, MC_DATUM);
-  pdVal(1, 4, 150, 92, 38, s.instFuel, TFT_WHITE, TFT_BLACK, PF_FS18, MC_DATUM);
-
-  // ---- 挡位文字已去掉 (用户令去掉转速弧下方挡位小框, 挡位本页不再显示);
-  //   虚线圆环仍按挡位标当前挡, 故 gearChanged 检测保留 ----
-
-  // ---- 中央车速 (用户改动 1: 原挡位位置; 用户令改小: PF_6 48px,
-  //   与原版左框车速 "89" 同大, 不用原版挡位字的 75px) ----
-  // 用户令车速与虚线圆环整体下移约 12px: 圆环中心 (160,108)->(160,120),
-  // 清屏框 / 车速 / km/h 跟着下移; 圆环底部 y=174, 不碰底部一行 (194 起)
-  // PF_6 数字宽约 27px/个, 3 位共 81px; 清屏框 (115,92,90,56) 盖得住;
-  // 框角会轻擦虚线圆环, 画完值后重画圆环
-  bool speedChanged = (strcmp(prevSpeedTxt, s.speed) != 0);
-  bool gearChanged = (strcmp(prevGearTxt, s.gear) != 0);
-  if (force || speedChanged || gearChanged) {
-    if (force || speedChanged) {
-      tft.fillRect(115, 92, 90, 56, TFT_BLACK);
-      pdText(160, 120, s.speed, TFT_WHITE, PF_6, MC_DATUM);
-      pdText(160, 164, "km/h", labelColor, PF_1, MC_DATUM);
-      snprintf(prevSpeedTxt, sizeof prevSpeedTxt, "%s", s.speed);
+  pdVal(0, 8, 69, 79, 27, rpmBuf, s.rpmValid ? TFT_WHITE : DIM, CARD, PF_4, MR_DATUM);
+  pdVal(1, 8, 115, 79, 27, s.instFuel, s.instFuelValid ? TFT_WHITE : DIM, CARD, PF_4, MR_DATUM);
+  bool loadOk = strcmp(s.loadTxt, "--") != 0;
+  pdVal(2, 8, 161, 79, 27, s.loadTxt, loadOk ? TFT_WHITE : DIM, CARD, PF_4, MR_DATUM);
+  bool tripOk = s.tripTimeValid;
+  pdVal(3, 230, 72, 79, 20, s.tripTime, tripOk ? TFT_WHITE : DIM, CARD, PF_2, MR_DATUM);
+  bool avgOk = strcmp(s.tripAvg, "--") != 0;
+  pdVal(4, 230, 115, 79, 27, s.tripAvg, avgOk ? TFT_WHITE : DIM, CARD, PF_4, MR_DATUM);
+  char cabinBuf[12];
+  bool cabinOk = strcmp(s.cabinTxt, "--") != 0;
+  if (cabinOk) snprintf(cabinBuf, sizeof cabinBuf, "%s°C", s.cabinTxt);
+  else snprintf(cabinBuf, sizeof cabinBuf, "--");
+  // °C 走 CJK_16 整组右对齐 (手动缓存复用底部槽 4 的机制外单独缓存)
+  {
+    static char prevCabin[12] = "";
+    if (force || strcmp(cabinBuf, prevCabin) != 0) {
+      // fix20d: 擦除框限卡内 162..188 (标签 148..160 不擦), 字 169..185 在框内
+      tft.fillRect(230, 162, 82, 26, CARD);
+      cjkLabel(307, 169, cabinBuf, FONT_CJK_16, cabinOk ? TFT_WHITE : DIM, TR_DATUM);
+      snprintf(prevCabin, sizeof prevCabin, "%s", cabinBuf);
     }
-    gt3Ring(s.gear);
-    snprintf(prevGearTxt, sizeof prevGearTxt, "%s", s.gear);
   }
 
-  // ---- 中部状态图标行 (用户 2026-12-02 抠出的图标, 12px; 只亮才显示, 按数量居中) ----
-  //   位置: 中央车速下方空处 y=179 (虚线圆环底部 174 与底部行 194 之间), 居中横排, 间距 4px
-  //   顺序: 左转向 / 右转向 / 车门 / 安全带 / 近光 / 远光 / 发动机故障
-  //   数据: 转向/大灯 DBC 0x453 (bit11 左/ bit12 右/ bit5 大灯), 车门 DBC 0x454,
-  //         安全带 DBC 0x4F9 (位未标定, seatbeltKnown=false 时不显示),
-  //         发动机故障 Mode 03 有码即亮; 各自来源帧 2 秒内没听到就不显示该图标。
-  //   远光: DBC 0x453 无远光信号位 (只有左/右转向+大灯), 图标已备好但暂无数据源, 不亮。
+  // ---- 中央车速 (PF_6, 变色分档同外部规则) ----
+  uint16_t spdCol = DIM;
+  if (s.speedValid) {
+    int v = atoi(s.speed);
+    spdCol = v <= 50 ? TFT_WHITE : v <= 80 ? GREEN
+             : v <= 110 ? rgb565(255, 140, 26) : RED;
+  }
+  pdVal(6, 112, 88, 96, 48, s.speed, spdCol, BG, PF_6, MC_DATUM);
+
+  // ---- 状态图标行 (转向/车门/安全带/近光, 只亮才显, km/h 下方居中) ----
   uint8_t iconMask = 0;
-  uint8_t doorVar = 0;  // 0 无 1 左开 2 右开 3 两侧开
+  uint8_t doorVar = 0;
   if (canbusHeard(0x453)) {
     if (g_bc.blinkerL) iconMask |= 0x01;
     if (g_bc.blinkerR) iconMask |= 0x02;
-    if (g_bc.headlight) iconMask |= 0x10;  // 大灯开默认近光
+    if (g_bc.headlight) iconMask |= 0x10;
   }
   if (canbusHeard(0x454)) {
     bool dl = g_bc.doorOpen[0] || g_bc.doorOpen[2];
     bool dr = g_bc.doorOpen[1] || g_bc.doorOpen[3];
     if (dl || dr || g_bc.bootOpen) {
       iconMask |= 0x04;
-      if (dl && dr) doorVar = 3;
-      else if (dl) doorVar = 1;
-      else if (dr) doorVar = 2;
-      else doorVar = 3;  // 仅尾门开: 显示两侧开通用图标
+      doorVar = (dl && dr) ? 3 : dl ? 1 : dr ? 2 : 3;
     }
   }
-  if (canbusHeard(0x4F9) && g_bc.seatbeltKnown && !g_bc.seatbeltLatched) iconMask |= 0x08;
-  // 0x20 远光: 无数据源, 保留位不置
-  // CAN-8: DTC 图标走 buildState 的新鲜度门控 s.dtcIcon, 不再只看 dtcCount>0 (旧码可长期亮灯)。
-  if (s.dtcIcon) iconMask |= 0x40;
+  if (canbusHeard(0x4F9) && g_bc.seatbeltKnown && !g_bc.seatbeltLatched)
+    iconMask |= 0x08;
   if (force || iconMask != prevIconMask || doorVar != prevDoorVar) {
-    // 擦除图标行区域 (左右框之间 x=99..221, y=175..193; 不碰圆环底部 174 与底部行 194)
-    tft.fillRect(99, 175, 122, 19, TFT_BLACK);
-    const Gt3RleImg* row[7];
+    arcDirty = true;  // 擦除框覆盖弧下段, 本帧末尾重画双弧
+    tft.fillRect(99, 154, 122, 14, BG);
+    const Gt3RleImg* row[5];
     int n = 0;
     if (iconMask & 0x01) row[n++] = &IMG_GT3_TURN_L;
     if (iconMask & 0x02) row[n++] = &IMG_GT3_TURN_R;
-    if (iconMask & 0x04) row[n++] = (doorVar == 1) ? &IMG_GT3_DOOR_L : (doorVar == 2) ? &IMG_GT3_DOOR_R : &IMG_GT3_DOOR_BOTH;
+    if (iconMask & 0x04)
+      row[n++] = doorVar == 1 ? &IMG_GT3_DOOR_L
+                 : doorVar == 2 ? &IMG_GT3_DOOR_R : &IMG_GT3_DOOR_BOTH;
     if (iconMask & 0x08) row[n++] = &IMG_GT3_BELT;
     if (iconMask & 0x10) row[n++] = &IMG_GT3_BEAM_LOW;
-    if (iconMask & 0x20) row[n++] = &IMG_GT3_BEAM_HIGH;
-    if (iconMask & 0x40) row[n++] = &IMG_GT3_ENG_FAULT;
     if (n > 0) {
       int total = n * 12 + (n - 1) * 4;
       int x = 160 - total / 2;
-      for (int i = 0; i < n; i++) { drawGt3Rle(x, 179, row[i]); x += 16; }
+      for (int i = 0; i < n; i++) { drawGt3Rle(x, 155, row[i]); x += 16; }
     }
     prevIconMask = iconMask; prevDoorVar = doorVar;
   }
 
-  // ---- 右栏三行: 本趟时间 / 最快车速 / 平均车速 (原版 BEST/LAST/CURRENT 值框) ----
-  pdVal(3, 225, 70, 91, 24, s.tripTime, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(4, 225, 117, 91, 24, s.tripMax, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(5, 225, 164, 91, 24, s.tripAvg, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
+  // ---- 故障药丸 (MIL bit7 门控: 点亮红/未亮不红/未知灰) ----
+  int mil = !obdPidValid(P_MIL) ? 2 : (obdMilOn() ? 1 : 0);
+  if (force || mil != prevMil) {
+    arcDirty = true;
+    prevMil = mil;
+    uint16_t pillBg = mil == 1 ? rgb565(58, 21, 24)
+                      : mil == 0 ? rgb565(14, 36, 24) : CARD;
+    uint16_t pillCol = mil == 1 ? RED : mil == 0 ? GREEN : DIM;
+    const char* pillTxt = mil == 1 ? "故障灯亮"
+                          : mil == 0 ? "故障灯未亮" : "故障灯未知";
+    tft.fillRoundRect(114, 170, 92, 22, 5, pillBg);
+    cjkLabel(160, 175, pillTxt, FONT_CJK_12, pillCol, TC_DATUM);
+  }
 
-  // ---- 底部 6 格的值 (原版 FUEL/LEFT/LAP/POS/ABS/TCS; 中文 + 换数据后字段) ----
-  //   发动机负荷 s.loadTxt ("45%") / 进气温度 s.intakeTxt ("30") / 本趟里程 s.tripKm ("80.0")
-  //   水温 s.coolant ("89") / 电压 s.voltage ("13.8") / 平均油耗 s.avgFuelTxt ("8.2")
-  //   (中央数字下方的胎压框与踏板条已按用户要求删掉, 车速下方留空黑)
-  pdVal(21, 3, 213, 51, 24, s.loadTxt, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(22, 56, 213, 50, 24, s.intakeTxt, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(23, 108, 213, 51, 24, s.tripKm, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(24, 161, 213, 51, 24, s.coolant, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(25, 214, 213, 51, 24, s.voltage, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
-  pdVal(26, 266, 213, 51, 24, s.avgFuelTxt, TFT_WHITE, TFT_BLACK, PF_FS12, MC_DATUM);
+  // ---- 中央括号弧联动转速 (fix20g) ----
+  // 双弧圆心160,120 r57-62, 右45..135 / 左225..315 度; 暗灰底弧完整
+  // 显示, 亮段自下而上随 RPM 递增: 40 步量化 (每步200转/2.25度),
+  // 0全暗 / 3200约四成 / 6500八成, 颜色与顶部圆点同色阶到红。
+  // 在车速/图标/药丸之后绘制, 图标擦除框不再切弧出黑块。
+  int arcStep = s.rpmValid ? s.rpm * 40 / 8000 : 0;
+  if (arcStep < 0) arcStep = 0;
+  if (arcStep > 40) arcStep = 40;
+  if (arcDirty || arcStep != prevArcStep) {
+    const uint16_t arcDim = rgb565(58, 64, 72);
+    drawArcBand(160, 120, 57, 62, 45, 135, arcDim);
+    drawArcBand(160, 120, 57, 62, 225, 315, arcDim);
+    for (int j = 0; j < arcStep; j++) {
+      uint16_t c = gt3RpmColor(j / 2);
+      drawArcBand(160, 120, 57, 62, 135.0f - (j + 1) * 2.25f,
+                  135.0f - j * 2.25f, c);
+      drawArcBand(160, 120, 57, 62, 225.0f + j * 2.25f,
+                  225.0f + (j + 1) * 2.25f, c);
+    }
+    prevArcStep = arcStep;
+  }
+
+  // ---- 底部五格值 (CJK_16 居中, 含单位; 无数据 "--" 灰) ----
+  char bv[5][16];
+  bool bok[5];
+  bok[0] = strcmp(s.intakeTxt, "--") != 0;
+  snprintf(bv[0], sizeof bv[0], "%s", s.intakeTxt);
+  bok[1] = strcmp(s.tripKm, "--") != 0;
+  snprintf(bv[1], sizeof bv[1], "%s", s.tripKm);
+  bok[2] = s.coolantValid;
+  snprintf(bv[2], sizeof bv[2], "%s", s.coolant);
+  bok[3] = s.voltageValid;
+  snprintf(bv[3], sizeof bv[3], "%s", s.voltage);
+  bok[4] = s.avgFuelValid;
+  snprintf(bv[4], sizeof bv[4], "%s", s.avgFuelTxt);
+  const int bcx[5] = {32, 96, 160, 224, 288};
+  for (int i = 0; i < 5; i++) {
+    uint16_t col = bok[i] ? TFT_WHITE : DIM;
+    if (i == 2 && bok[i] && atoi(s.coolant) >= 105) col = RED;
+    if (!force && strcmp(bv[i], prevBottom[i]) == 0 && col == prevBottomCol[i])
+      continue;
+    tft.fillRect(bcx[i] - 31, 216, 62, 20, BG);
+    {
+      const char* unit = bok[i] ? (i == 0 || i == 2 ? "°C" : i == 3 ? "V" : "") : "";
+      int vw = pdTextWidth(bv[i], PF_2);
+      int uw = cjkStrWidth(unit, FONT_CJK_12);
+      int x0 = bcx[i] - (vw + uw) / 2;
+      pdText(x0, 218, bv[i], col, PF_2, TL_DATUM);
+      if (uw) cjkLabel(x0 + vw, 222, unit, FONT_CJK_12, LABEL, TL_DATUM);
+    }
+    strncpy(prevBottom[i], bv[i], sizeof prevBottom[i] - 1);
+    prevBottom[i][sizeof prevBottom[i] - 1] = 0;
+    prevBottomCol[i] = col;
+  }
 }
 
 // ============================================================

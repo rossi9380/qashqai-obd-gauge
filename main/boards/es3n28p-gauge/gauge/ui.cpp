@@ -417,19 +417,6 @@ void drawCjkSprGray4(int x, int y, const char* str, const CjkFont4& f, uint16_t 
     cx += g->w;
   }
 }
-// 数值自适应绘制 (返回实际宽): font2 不行就降到 12px/9px 位图字
-static int drawAdaptiveValueRet(int x, int y, const char* txt, uint16_t color, int maxW) {
-  g_draw->setTextFont(2);
-  g_draw->setTextColor(color, color);  // 透明底: 避免粘性黑 textbg 在瓦片值后留黑框
-  int w = g_draw->textWidth(txt);
-  if (w <= maxW) { g_draw->setCursor(x, y); g_draw->print(txt); return w; }
-  const CjkFont* f = &FONT_CJK_12;
-  int w2 = cjkStrWidth(txt, *f);
-  if (w2 > maxW) f = &FONT_CJK_9;
-  drawCjkSpr(x, y + (16 - f->size) / 2, txt, *f, color);
-  return cjkStrWidth(txt, *f);
-}
-
 // ---------------- RLE 图片绘制 (精灵上, RleImg 结构) ----------------
 // 批量推送版 (阶段 2): 原逐点 drawPixel 约 17us/px, 人物 125x125 约 146ms;
 // 按不透明 run 用 setAddrWindow+pushColors 批量推送后约 10ms。
@@ -508,6 +495,13 @@ static void restoreKingBackgroundRect(int x, int y, int w, int h) {
   static const uint8_t bayer[4][4] = {
     {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
   static uint16_t rowBuf[320];
+  // fix20c: King 页背景统一纯黑 (用户: 有些黑有些格子; 原右侧渐变抖动+点阵
+  // 与左列纯色底不一致)。变体页已删页不可达, 保持原渐变+点阵不动。
+  if (g_page == PAGE_KING) {
+    for (int xx = 0; xx < w; xx++) rowBuf[xx] = TFT_BLACK;
+    for (int yy = 0; yy < h; yy++) pushRowColors(x, y + yy, rowBuf, w);
+    return;
+  }
   // fix9: 底图已删 (King 变体页已删页不可达), 矩形恢复走代码渐变+点阵。
   const uint16_t c0 = rgb565(16, 20, 28), c1 = rgb565(5, 7, 10);
   const uint16_t dotC = rgb565(20, 24, 30);
@@ -1015,44 +1009,6 @@ static void formatTile(TileKind k, char* val, size_t valN, char* unit, size_t un
   }
 }
 
-static void drawTile(int x, int y, int w, int h, const TileDef& t) {
-  char val[24], unit[16];
-  uint16_t color; bool valid;
-  formatTile(t.kind, val, sizeof val, unit, sizeof unit, color, valid);
-  // 2026-12-08 用户要求: 无效瓦片 (-- 占位) 背景透明, 不填近黑底
-  // (原 rgb(16,14,13) 在渐变底上显黑块); 只恢复页面渐变底,
-  // 边框/标签/--/红叉原样。有效瓦片仍填 C_PANEL2, 不动。
-  if (valid) g_draw->fillRoundRect(x, y, w, h, 3, C_PANEL2);
-  else restoreKingBackgroundRect(x, y, w, h);
-  g_draw->drawRoundRect(x, y, w, h, 3, rgb565(60, 55, 50));
-  // 43 号定版：2 字标签 12px 1-bit（B2 已验），4 字标签留 9px（12px 宽 48px >
-  // 瓦片 40px 会溢出，42 号实测证实）。按 12px 宽度是否放得下自动选档。
-  // 碰撞：12px 标签高 y+4..y+16，值行 y+20 起，无重叠；无效态红叉 x+w-15..x+w-7
-  // 与 2 字标签右缘（x+26）仅 1px 边沿相接，B2 实拍已验可读，与定版一致。
-  if (cjkStrWidth(t.label, FONT_CJK_12) + 2 <= w - 2)
-    drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_12, C_DIM);
-  else
-    drawCjkSpr(x + 2, y + 4, t.label, FONT_CJK_9, C_DIM);
-  if (!valid) {
-    drawCjkSpr(x + 4, y + 22, "--", FONT_CJK_12, TFT_RED);
-    g_draw->drawLine(x + w - 15, y + 5, x + w - 7, y + 13, TFT_RED);
-    g_draw->drawLine(x + w - 7, y + 5, x + w - 15, y + 13, TFT_RED);
-    return;
-  }
-  int vw = drawAdaptiveValueRet(x + 4, y + 20, val, color, w - 8);
-  if (unit[0]) {
-    int uw = cjkStrWidth(unit, FONT_CJK_9);
-    if (vw + 3 + uw <= w - 8)
-      drawCjkSpr(x + 4 + vw + 3, y + 28, unit, FONT_CJK_9, C_DIM);
-    // P1-15: King 瓦片只有 40x40, y+40 已画到瓦片外, 禁用换行分支。
-    // 超宽单位只缩写 (L/100km -> L, 仍放值行同一行); 缩写后还放不下就不画单位,
-    // 绝不画出瓦片。
-    else if (strcmp(unit, "L/100km") == 0 &&
-             vw + 3 + cjkStrWidth("L", FONT_CJK_9) <= w - 8)
-      drawCjkSpr(x + 4 + vw + 3, y + 28, "L", FONT_CJK_9, C_DIM);
-  }
-}
-
 // ---- King 变体页六瓦片: 大字版 (2026-12-11 10:21/10:31 用户定; 仅变体页, King 页不动) ----
 // fix2 2026-12-11: 瓦片放大到 68x62 (按红字版效果图, 占满左半边), 标签恢复 4 字全称
 // (点火提前/运行时间/平均油耗, CJK_12 48px 放得下), 数值 maxW 放宽到 60px (w-8),
@@ -1375,12 +1331,16 @@ static void updateKingTopBar(bool force) {
       s_kingCache.timeStr[sizeof s_kingCache.timeStr - 1] = 0;
     }
   } else {
-  // GPS 时间 (10,4), 最长 "HH:MM" 30px; 恢复区 (10,4,48,12)
+  // GPS 时间 (fix20 外部版左上 x6, PF_2); 恢复区左列纯黑底 (0,0,94,20)
   char timeBuf[16];
   drawGpsTime(timeBuf, sizeof timeBuf);
   if (force || strcmp(timeBuf, s_kingCache.timeStr) != 0) {
-    restoreKingBackgroundRect(10, 4, 48, 12);
-    drawCjkSpr(10, 4, timeBuf, FONT_CJK_12, TFT_WHITE);
+    g_draw->fillRect(0, 0, 94, 20, TFT_BLACK);
+    g_draw->setTextFont(2);
+    g_draw->setTextColor(TFT_WHITE, TFT_WHITE);
+    g_draw->setTextDatum(TL_DATUM);
+    g_draw->setCursor(6, 3);
+    g_draw->print(timeBuf);
     strncpy(s_kingCache.timeStr, timeBuf, sizeof s_kingCache.timeStr - 1);
     s_kingCache.timeStr[sizeof s_kingCache.timeStr - 1] = 0;
   }
@@ -1420,7 +1380,7 @@ static void updateKingTopBar(bool force) {
   }
   // 变体页顶栏中部空着 (2026-12-11 10:27 令 WiFi/转向灯都不要), 不画 King 页状态图标组。
   if (cyber) return;
-  // 状态图标组 (中心 x=160, 恢复区 (126,4,68,9))
+  // 顶栏中部 (fix20b 状态文字行已删, 只恢复背景; 恢复区 (100,2,118,18))
   uint32_t key = kingIconKey();
   if (key == 1) {
     // 自检时图标不画; 跳过恢复 (自检问候行占该区域, 恢复会擦掉它; 自检起止触发全页重建, 旧图标已被清掉)
@@ -1429,108 +1389,166 @@ static void updateKingTopBar(bool force) {
     // 暖车键 (0x200 起) 变化时也先恢复: 暖车可在正常运行中自然开始, 不触发全页重建;
     // 若原先已画出车门/安全带等图标, 不恢复就会残留。V-A 后暖车时驾驶图标仍画,
     // 暖车横幅由 uiDrawBanners() 在无驾驶图标亮起时画 (有转向灯/大灯亮起时横幅让位)。
-    restoreKingBackgroundRect(126, 4, 68, 9);
-    drawStatusIcons(0);
+    // fix20b: 用户 verdict 顶栏状态文字行 (左转/右转/车门/故障) 整行不要,
+    // 中间只恢复背景不画任何文字/图标; 时间/车内温度保留, 暖车横幅逻辑不动
+    // (横幅由 uiDrawBanners 后画, 让位规则不变)。
+    restoreKingBackgroundRect(100, 2, 118, 18);
     s_kingCache.iconKey = key;
   }
 }
 
-// ---- King 左列: 车速大字 + km/h ----
-// 2026-12-05 用户要求: 车速值改 font6 大字; "km/h" 改放值下方 (font6 三位数宽 81px, 值右侧无空位);
-// 转速/横条/瓦片整体下移让位。
-// 2026-12-05 01:23 用户反馈修: "车速" 标签删掉 —— 顶栏时间恢复区 y4-16 与值顶 y24 之间只有 8px,
-// 12px 标签放不下 (y=10 撞顶栏, y=13 撞值); 速度值 + km/h 已自明, 不留标签。
-// 速度值光标 x=10: 补偿 font6 数字左留白, 让字墨左缘与原标签 x=12 对齐 (用户说速度往右移)。
+// ---- King 左列 (fix20 外部改版 page01 左列): 大车速 + 转速条 + 六行长条 ----
+// 右侧表盘+人物原版不动 (左列只画 x<94; fix20b 顶栏中部状态文字行已删)。
+// 车速变色同外部规则 (0-50白/51-80绿/81-110橙/111+红/无数据灰)。
+#define KING_EXT_BG TFT_BLACK  // fix20c 左列底与全页统一纯黑
+#define KING_EXT_CARD rgb565(16, 24, 33)
+#define KING_EXT_LABEL rgb565(143, 163, 184)
+#define KING_EXT_DIM rgb565(107, 119, 133)
+#define KING_EXT_LINE rgb565(36, 50, 64)
+#define KING_EXT_GREEN rgb565(53, 224, 122)
+#define KING_EXT_AMBER rgb565(255, 176, 32)
+#define KING_EXT_RED rgb565(255, 64, 64)
+#define KING_EXT_ORANGE rgb565(255, 140, 26)
+#define KING_EXT_CYAN rgb565(53, 195, 255)
+
 static void updateKingSpeed(bool force) {
   char spd[8];
-  // B8: 车速失效 (且非自检演示) 显示 "--", 不再画 s_disp 冻结旧值; 颜色随之置灰。
   formatBigNum(spd, sizeof spd, s_disp.speed, P_SPEED);
-  uint16_t col = (g_selfTest || obdPidValid(P_SPEED)) ? speedColor5(s_disp.speed) : C_DIM;
+  bool ok = g_selfTest || obdPidValid(P_SPEED);
+  uint16_t col = KING_EXT_DIM;
+  if (ok) {
+    int s = (int)(s_disp.speed + 0.5f);
+    col = s <= 50 ? TFT_WHITE : s <= 80 ? KING_EXT_GREEN
+          : s <= 110 ? KING_EXT_ORANGE : KING_EXT_RED;
+  }
   if (force || strcmp(spd, s_kingCache.speedStr) != 0 || col != s_kingCache.speedColor) {
-    // 值区 (10,24,84,58): font6 值 y24-72 + "km/h" y74-82; x10-94, 表盘左缘 x=94 不碰
-    restoreKingBackgroundRect(10, 24, 84, 58);
+    g_draw->fillRect(0, 20, 94, 58, KING_EXT_BG);
     g_draw->setTextFont(6);
-    g_draw->setTextColor(col, col);  // 透明底 (原单参 setTextColor 留粘性黑 bg, -- 时显黑框)
-    g_draw->setCursor(10, 24);
+    int vw = g_draw->textWidth(spd);
+    g_draw->setTextColor(col, col);
+    g_draw->setCursor(46 - vw / 2, 20);
     g_draw->print(spd);
-    g_draw->setTextFont(1);
-    g_draw->setTextColor(C_DIM, C_DIM);  // 透明底
-    g_draw->setCursor(10, 74);
-    g_draw->print("km/h");
+    drawCjkSpr(46 - cjkStrWidth("km/h", FONT_CJK_12) / 2, 64, "km/h",
+               FONT_CJK_12, KING_EXT_LABEL);
     strncpy(s_kingCache.speedStr, spd, sizeof s_kingCache.speedStr - 1);
     s_kingCache.speedStr[sizeof s_kingCache.speedStr - 1] = 0;
     s_kingCache.speedColor = col;
   }
 }
 
-// ---- King 左列: 转速数字 + 横条 ----
+// ---- King 左列: 转速数字 + 横条 (外部版: 标签左/数字右/86px 条) ----
 static void updateKingRpm(bool force) {
   char rpm[8];
-  // B8: 转速失效 (且非自检演示) 数字显示 "--"; 转速条按失效归零的显示转速算 (空槽)。
   float rpmEff = dispRpmEff();
   formatBigNum(rpm, sizeof rpm, s_disp.rpm, P_RPM);
-  if (force || strcmp(rpm, s_kingCache.rpmStr) != 0) {
-    restoreKingBackgroundRect(52, 84, 32, 8);
-    g_draw->setTextFont(1);
-    g_draw->setTextColor(C_AMBER, C_AMBER);  // 透明底 (原单参留粘性黑 bg)
+  int fw = (int)(86.0f * rpmEff / 8000.0f + 0.5f);
+  if (fw < 0) fw = 0;
+  if (fw > 86) fw = 86;
+  uint16_t bc = rpmEff >= 7000 ? KING_EXT_RED : KING_EXT_AMBER;
+  if (force || strcmp(rpm, s_kingCache.rpmStr) != 0 ||
+      fw != s_kingCache.barWidth || bc != s_kingCache.barColor) {
+    g_draw->fillRect(0, 78, 94, 24, KING_EXT_BG);
+    drawCjkSpr(4, 79, "转速", FONT_CJK_12, KING_EXT_LABEL);
+    g_draw->setTextFont(2);
+    g_draw->setTextColor(KING_EXT_AMBER, KING_EXT_AMBER);
     int rw = g_draw->textWidth(rpm);
-    g_draw->setCursor(84 - rw, 84);
+    g_draw->setCursor(90 - rw, 77);
     g_draw->print(rpm);
+    g_draw->fillRoundRect(4, 94, 86, 5, 2, KING_EXT_LINE);
+    if (fw > 0) g_draw->fillRoundRect(4, 94, fw, 5, 2, bc);
     strncpy(s_kingCache.rpmStr, rpm, sizeof s_kingCache.rpmStr - 1);
     s_kingCache.rpmStr[sizeof s_kingCache.rpmStr - 1] = 0;
-  }
-  int fw = (int)(72.0f * rpmEff / 8000.0f);
-  uint16_t bc = rpmEff >= 4500 ? TFT_RED : C_AMBER;
-  if (force || fw != s_kingCache.barWidth || bc != s_kingCache.barColor) {
-    // 恢复 (8,92,84,16) 盖掉旧填充与旧圆点 (圆点可伸到 x=88, 超出槽右缘), 再重画槽+填充+圆点
-    restoreKingBackgroundRect(8, 92, 84, 16);
-    g_draw->fillRoundRect(12, 96, 72, 8, 4, rgb565(35, 35, 35));
-    if (fw > 0) {
-      g_draw->fillRoundRect(12, 96, fw, 8, 4, bc);
-      g_draw->fillCircle(12 + fw, 100, 4, bc);
-    }
-    // 2026-12-05 01:46 用户反馈修: 横条恢复区 y92-108 会擦掉 "转速" 标签底部 y92-98 (标签 y86-98),
-    // 标签只在 drawKingStaticBg 画一次, 擦掉后不再补画 → 标签看似消失。横条重画后立即补画标签。
-    drawCjkSpr(12, 86, "转速", FONT_CJK_12, C_DIM);
     s_kingCache.barWidth = fw;
     s_kingCache.barColor = bc;
   }
 }
 
-// ---- King 六瓦片: 值变化时整格重画 (40x40, 含边框/标签/红叉; 便宜, 避免值区局部擦除误伤边框) ----
+// ---- King 六行长条 (外部版顺序: 水温/电压/负荷/油耗/点火/运行) ----
+// 油耗单位写清 L/100km (值+单位 CJK_12 整组右对齐); 运行 H:MM/MM:SS。
+static const TileKind kKingRowKind[6] = {T_COOLANT, T_VOLT, T_LOAD,
+                                         T_AVG_FUEL, T_TIMING, T_RUNTIME};
+static const char* kKingRowLabel[6] = {"水温", "电压", "负荷",
+                                       "油耗", "点火", "运行"};
 static void updateKingTiles(bool force) {
+  if (g_page == PAGE_KING_CYBER) {
+    for (int i = 0; i < 6; i++) {
+      const TileDef& td = kingCyberTiles[i];
+      char val[24], unit[16];
+      uint16_t color; bool valid;
+      formatTile(td.kind, val, sizeof val, unit, sizeof unit, color, valid);
+      if (valid) {
+        if (td.kind == T_COOLANT) color = cyberCoolantColor(s_disp.coolant);
+        else if (td.kind == T_VOLT) color = cyberVoltColor(s_disp.volt);
+      }
+      KingTileCache& c = s_kingCache.tiles[i];
+      if (force || strcmp(val, c.valStr) != 0 || strcmp(unit, c.unitStr) != 0 ||
+          color != c.color || valid != c.valid) {
+        drawTileCyber(kCyberTileX[i % 2], kCyberTileY[i / 2], kCyberTileW, kCyberTileH, td);
+        strncpy(c.valStr, val, sizeof c.valStr - 1); c.valStr[sizeof c.valStr - 1] = 0;
+        strncpy(c.unitStr, unit, sizeof c.unitStr - 1); c.unitStr[sizeof c.unitStr - 1] = 0;
+        c.color = color; c.valid = valid;
+      }
+    }
+    return;
+  }
   for (int i = 0; i < 6; i++) {
-    // fix4: 变体页用 kingCyberTiles (原图顺序), King 原页用 kingTiles (不动)。
-    const TileDef& td = (g_page == PAGE_KING_CYBER) ? kingCyberTiles[i] : kingTiles[i];
     char val[24], unit[16];
     uint16_t color; bool valid;
-    formatTile(td.kind, val, sizeof val, unit, sizeof unit, color, valid);
-    // 变体页: 水温/电压数字按 10:31 阈值变色 (只变数字颜色, 标签不动); King 页沿用
-    // formatTile 的 coolantColor/voltColor。
-    if (g_page == PAGE_KING_CYBER && valid) {
-      if (td.kind == T_COOLANT) color = cyberCoolantColor(s_disp.coolant);
-      else if (td.kind == T_VOLT) color = cyberVoltColor(s_disp.volt);
+    if (kKingRowKind[i] == T_RUNTIME) {
+      float rtS = g_selfTest ? s_demo.runtimeS : g_vd.runtimeS;
+      valid = g_selfTest || obdPidValid(P_RUNTIME);
+      if (valid && rtS >= 3600)
+        snprintf(val, sizeof val, "%u:%02u", (unsigned)(rtS / 3600),
+                 (unsigned)(((uint32_t)rtS / 60) % 60));
+      else if (valid)
+        snprintf(val, sizeof val, "%02u:%02u", (unsigned)((uint32_t)rtS / 60),
+                 (unsigned)((uint32_t)rtS % 60));
+      else snprintf(val, sizeof val, "--");
+      unit[0] = 0;
+      color = KING_EXT_CYAN;
+    } else {
+      formatTile(kKingRowKind[i], val, sizeof val, unit, sizeof unit, color, valid);
+      if (!valid) snprintf(val, sizeof val, "--");
+      // 外部版配色: 电压绿 (异常红), 水温>=105 红, 其余白
+      if (kKingRowKind[i] == T_VOLT)
+        color = (s_disp.volt >= 12.2f && s_disp.volt <= 15.5f)
+                    ? KING_EXT_GREEN : KING_EXT_RED;
+      else if (kKingRowKind[i] == T_COOLANT)
+        color = s_disp.coolant >= 105.0f ? KING_EXT_RED : TFT_WHITE;
+      else color = TFT_WHITE;
     }
+    if (!valid) color = KING_EXT_DIM;
     KingTileCache& c = s_kingCache.tiles[i];
-    if (force || strcmp(val, c.valStr) != 0 || strcmp(unit, c.unitStr) != 0 ||
-        color != c.color || valid != c.valid) {
-      if (g_page == PAGE_KING_CYBER)
-        drawTileCyber(kCyberTileX[i % 2], kCyberTileY[i / 2], kCyberTileW, kCyberTileH, td);
-      else
-        drawTile(kKingTileX[i % 2], kKingTileY[i / 2], 40, 40, td);
-      strncpy(c.valStr, val, sizeof c.valStr - 1); c.valStr[sizeof c.valStr - 1] = 0;
-      strncpy(c.unitStr, unit, sizeof c.unitStr - 1); c.unitStr[sizeof c.unitStr - 1] = 0;
-      c.color = color; c.valid = valid;
+    if (!force && strcmp(val, c.valStr) == 0 && strcmp(unit, c.unitStr) == 0 &&
+        color == c.color && valid == c.valid) continue;
+    int y = 104 + i * 22;
+    g_draw->fillRoundRect(2, y, 90, 20, 4, KING_EXT_CARD);
+    drawCjkSpr(6, y + 4, kKingRowLabel[i], FONT_CJK_12, KING_EXT_LABEL);
+    if (kKingRowKind[i] == T_AVG_FUEL) {
+      char grp[32];
+      snprintf(grp, sizeof grp, "%sL/100km", val);
+      drawCjkSpr(88 - cjkStrWidth(grp, FONT_CJK_12), y + 4, grp,
+                 FONT_CJK_12, color);
+    } else if (unit[0]) {
+      int vw = cjkStrWidth(val, FONT_CJK_16);
+      drawCjkSpr(75 - vw, y + 2, val, FONT_CJK_16, color);
+      drawCjkSpr(77, y + 5, unit, FONT_CJK_12, KING_EXT_LABEL);
+    } else {
+      int vw = cjkStrWidth(val, FONT_CJK_16);
+      drawCjkSpr(88 - vw, y + 2, val, FONT_CJK_16, color);
     }
+    strncpy(c.valStr, val, sizeof c.valStr - 1); c.valStr[sizeof c.valStr - 1] = 0;
+    strncpy(c.unitStr, unit, sizeof c.unitStr - 1); c.unitStr[sizeof c.unitStr - 1] = 0;
+    c.color = color; c.valid = valid;
   }
 }
 
 // ---- King 表盘块 (阶段 2: 静态/动态分离 + 增量重绘) ----
-// 表盘几何 (见 KingDialGeo, 按页取; King 页圆心 200,131、变体页 230,118):
+// 表盘几何 (见 KingDialGeo, 按页取; King 页圆心 200,139 (fix20c 下移 8px)、变体页 230,118):
 //   King: 黑圈 r106 / 盘面 r90 (浅色面) / wash r55-90 (53.1-100 橙, 100-125 红)
 //         / 暗底弧 r98-104 (-125..125) / 固定圈带 r90-104 (53.1-100 橙, 100-125 红)
-//         / 双白圈线 r90-91 / r104-105 (-125..125) / 刻度 / 数字 r66 / 指针 / 人物 (138,86)
-//         / Zzz (248,73) / "1000R/M" (260,153) / 底部梯形遮罩 y201-237
+//         / 双白圈线 r90-91 / r104-105 (-125..125) / 刻度 / 数字 r66 / 指针 / 人物 (138,94)
+//         / Zzz (248,81) / "1000R/M" (260,161) / 底部梯形遮罩 y209-245
 //   变体: 黑圈 r78 / 盘面 r66 (深色面 rgb(16,18,22)) / 无 wash、无固定圈带
 //         / 暗底弧 r72-77 (-125..125) / 双白圈线 r66-67 / r77-78 / 刻度 / 数字 r56
 //         / 指针 (针尖 r74) / 人物 (168,73, 盘 r40) / Zzz (265,75)
@@ -1544,7 +1562,7 @@ static void updateKingTiles(bool force) {
 //   指针: 逐像素擦旧画新 (三角约 400px); 跳过人物不透明区与 "1000R/M"/Zzz 文字区 (它们在指针上层)。
 //   人物: RED<->ANGRY 与 SLEEPY<->CALM 两组掩码相同 (RLE 实测差 0px), 直接重画;
 //         其余切换只恢复掩码差集像素, 再重画指针+人物+梯形遮罩。
-static const int KING_CX = 200, KING_CY = 131;
+static const int KING_CX = 200, KING_CY = 139;  // fix20c 表盘整体下移 8px (131->139)
 
 // ---- 表盘几何 (fix2 2026-12-11: 变体页与 King 页不同几何) ----
 // King 页 (第 1 页) 数值与原来完全一致, 变体页 (第 2 页) 按红字版效果图:
@@ -1569,8 +1587,8 @@ struct KingDialGeo {
   bool hasTrap;            // 是否画底部梯形
 };
 static const KingDialGeo& kingGeo() {
-  static const KingDialGeo kKing = {200, 131, 106, 90, 66, 91, 105, 98, 104,
-                                    98, 102, 55, 100, 138, 86, 0, 0,
+  static const KingDialGeo kKing = {200, 139, 106, 90, 66, 91, 105, 98, 104,
+                                    98, 102, 55, 100, 138, 94, 0, 0,
                                     48, -58, true, true};
   static const KingDialGeo kCyber = {236, 132, 76, 65, 55, 66, 75, 70, 74,
                                      70, 73, 0, 72, 174, 87, 236, 191,
@@ -1580,6 +1598,7 @@ static const KingDialGeo& kingGeo() {
 
 // 页面背景渐变+点阵在 (x,y) 的颜色 (与 restoreKingBackgroundRect 同公式, 供逐像素恢复用)
 static uint16_t kingBackgroundColor(int x, int y) {
+  if (g_page == PAGE_KING) return TFT_BLACK;  // fix20c 纯黑背景 (与 restore 同口径)
   static const uint8_t bayer[4][4] = {
     {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
   int t = (y * 255 + bayer[y % 4][x % 4] * 16) / 239;
@@ -1917,11 +1936,12 @@ static void redrawKingNumbersInBox(int x, int y, int w, int h) {
   }
 }
 
-// 底部黑梯形遮罩 (人物上层, y201-237; 人物切换后补画; 仅 King 页, 变体页没有)
+// 底部黑梯形遮罩 (人物上层, y209-245; 人物切换后补画; 仅 King 页, 变体页没有)
 static void drawKingTrapezoid() {
   if (!kingGeo().hasTrap) return;
-  g_draw->fillTriangle(117, 201, 283, 201, 300, 237, TFT_BLACK);
-  g_draw->fillTriangle(117, 201, 300, 237, 100, 237, TFT_BLACK);
+  // fix20c 随表盘下移 8px: 顶边 201->209, 底边 237->245 (屏外裁剪, 底缘不裁切可见盘面)
+  g_draw->fillTriangle(117, 209, 283, 209, 300, 245, TFT_BLACK);
+  g_draw->fillTriangle(117, 209, 300, 245, 100, 245, TFT_BLACK);
 }
 
 // 表盘静态层 (阶段 2: 从块重绘中分离, 重建时由 drawKingStatic() 一次画好)
@@ -1960,7 +1980,7 @@ static void drawKingDialStatic() {
     // "1000R/M" 在指针上层, 位置固定: 放静态层, 指针绘制/擦除时跳过该矩形
     g_draw->setTextFont(1);
     g_draw->setTextColor(rgb565(120, 120, 120), rgb565(120, 120, 120));  // 透明底
-    g_draw->drawString("1000R/M", 260, 153);
+    g_draw->drawString("1000R/M", 260, 161);  // fix20c 随表盘下移 8px
   }
 }
 
@@ -2068,7 +2088,7 @@ static bool kingPointInTri(int px, int py, int ax, int ay, int bx, int by, int c
 static bool kingNeedleSkipText(int x, int y, bool sleepy) {
   // "1000R/M" 仅 King 页有 (变体页改画底部转速数字, 该区无文字, 指针不留缺口)
   if (g_page != PAGE_KING_CYBER &&
-      x >= 259 && x < 259 + 44 && y >= 152 && y < 152 + 10) return true;
+      x >= 259 && x < 259 + 44 && y >= 160 && y < 160 + 10) return true;
   if (sleepy) {
     const KingDialGeo& g = kingGeo();
     if (x >= g.cx + g.zzzDx - 1 && x < g.cx + g.zzzDx + 21 &&
@@ -2184,7 +2204,7 @@ static void updateKingFace(const RleImg* newFace, bool newSleepy, bool angleChan
     g_draw->setTextColor(rgb565(80, 140, 255), rgb565(80, 140, 255));  // 透明底
     g_draw->drawString("Zzz", kingGeo().cx + kingGeo().zzzDx, kingGeo().cy + kingGeo().zzzDy);
   }
-  // 补梯形遮罩 (差集恢复可能擦到 y201-208 的遮罩顶部)
+  // 补梯形遮罩 (差集恢复可能擦到 y209-216 的遮罩顶部)
   drawKingTrapezoid();
   // 更新掩码与缓存
   memcpy(s_kingFaceMask, s_kingFaceMaskNew, sizeof(s_kingFaceMask));
@@ -2334,9 +2354,16 @@ static void drawKingStaticBg() {
     int gw = cjkStrWidth4(g, FONT_GRAY4_16);
     drawCjkSprGray4((320 - gw) / 2, 8, g, FONT_GRAY4_16, C_GOLD);
   }
-  // "车速" 标签已删 (2026-12-05 01:23 用户反馈: 顶栏与值之间放不下 12px 标签); 只留 "转速"
-  // 变体页无左列车速/转速行 (fix2: 按红字版效果图, 左半边只有 6 个大瓦片), 不画 "转速" 标签。
-  if (g_page != PAGE_KING_CYBER) drawCjkSpr(12, 86, "转速", FONT_CJK_12, C_DIM);
+  // fix20c: King 全页纯黑底 (左列 x<94 与右侧表盘区一致, 无点阵); 六行长条静态卡+标签
+  // 在此画, 数值动态 (updateKingTiles 整行重画含卡+标签, 缓存失效靠 force)。
+  if (g_page == PAGE_KING) {
+    g_draw->fillRect(0, 0, 94, 240, TFT_BLACK);
+    for (int i = 0; i < 6; i++) {
+      int y = 104 + i * 22;
+      g_draw->fillRoundRect(2, y, 90, 20, 4, rgb565(16, 24, 33));
+      drawCjkSpr(6, y + 4, kKingRowLabel[i], FONT_CJK_12, rgb565(143, 163, 184));
+    }
+  }
 }
 
 static void drawKingStatic() {
@@ -3552,145 +3579,55 @@ static void drawFarewell() {
   drawCjkSpr((320 - w4) / 2, 196, l4, FONT_CJK_12, TFT_WHITE);
 }
 
-// ---------------- 简表页 (第 12 页, PAGE_SIMPLE, 2026-12-08 新增) ----------------
-// 照用户手绘草图: 深蓝黑底, 2 列 × 3 行圆角方框, 细浅色描边; 每格左侧粗色条 +
-// 底部色线 (同色); 中文标签左上大字、数值下方大字, 无背景图/动画/渐变。
-// 顶栏 (用户改法, 无 WiFi 图标、无"简表"、无"OBD"): 时间左 / 运行时间中 / 温度右。
-// 无数据显 "--" (透明底, 不画色块)。
-// 布局 (320×240): 顶栏 0..19 (20 处 1px 分隔线); 格区 y=22..237, 行高 69/行距 4,
-//   列宽 150/列距 8, 左右边距 6。行 y: 22 / 95 / 168; 列 x: 6 / 164。
-//   格内: 左色条宽 10; 图标 16×16 (x+16, y+4, 线条/几何图形, 颜色=强调色);
-//   标签 FONT_CJK_16 (x+36, y+4); 数值 font6 居中 (y+20, 高 48);
-//   底部色线高 4 (y+65..y+69)。
-//   6 格 (行优先): 转速 / 车速 / 水温 / 电压 / 进气温度 / 负荷。
-//   强调色 (照用户草图): 红 / 蓝 / 青 / 紫 / 绿 / 橙。
-//   图标 (v12 效果图定版): 转速=带刻度转速表盘 / 车速=带刻度小表盘 /
-//   水温=温度计 / 电压=闪电 / 进气温度=AIR 图标 (进气箭头+空气滤清盒) /
-//   负荷=发动机故障灯造型 (顶部进气口+左边机油尺管+右边排气管, 照用户参考图)。
-//   角度约定与 polar/drawArcBand 一致 (0=12 点钟, 顺时针)。
-#define SIMPLE_X0 6
-#define SIMPLE_Y0 22
-#define SIMPLE_CW 150
-#define SIMPLE_CH 69
-#define SIMPLE_GX 8
-#define SIMPLE_GY 4
-#define SIMPLE_BG 0x0863        // 深蓝黑底 (RGB 10,14,26)
-#define SIMPLE_OUTLINE 0xC618   // 细浅色描边 (浅灰)
-#define SIMPLE_BAR_W 10         // 左侧粗色条宽
-#define SIMPLE_LINE_H 4         // 底部色线高
-#define SIMPLE_DIV 0x8410       // 顶栏分隔线 (深灰)
-#define SIMPLE_ICON_S 16        // 格内小图标边长
-#define SIMPLE_ICON_GAP 4       // 图标与标签间距
-#define SIMPLE_LABEL_X (SIMPLE_BAR_W + 6 + SIMPLE_ICON_S + SIMPLE_ICON_GAP)  // 36
+// ---------------- 简表页 (PAGE_SIMPLE, fix20 外部改版 page10) ----------------
+// 六大格 154x68 (x4/162, y28/99/170): 车速/转速/水温/电压/负荷/进气温度,
+// 标签 CJK_12 左上、单位 CJK_12 右上、数值 font6 右对齐; 车速跟变色规则
+// (0-50白/51-80绿/81-110橙/111+红/无数据灰), 水温>=105 红, 其余白。
+// 顶栏: 时间+运行 左 / 车内温度右。无数据 "--" 灰。静态 force 画一次,
+// 动态值缓存 (字符串+颜色), 静态重画时缓存失效 (fix12 教训)。
+#define SIMPLE_BG rgb565(5, 8, 12)
+#define SIMPLE_CARD rgb565(16, 24, 33)
+#define SIMPLE_LABEL rgb565(143, 163, 184)
+#define SIMPLE_DIM rgb565(107, 119, 133)
+#define SIMPLE_LINE rgb565(36, 50, 64)
+#define SIMPLE_CYAN rgb565(53, 195, 255)
+#define SIMPLE_GREEN rgb565(53, 224, 122)
+#define SIMPLE_ORANGE rgb565(255, 140, 26)
+#define SIMPLE_RED rgb565(255, 64, 64)
 
 struct SimpleCell {
-  const char* label;  // 中文标签 + 单位 (FONT_CJK_16, ASCII 由 CJK 字库渲染)
-  PidIdx pid;         // 有效性门控
-  const char* fmt;    // 数值格式
-  uint16_t accent;    // 强调色: 左色条 + 底部色线
+  const char* label;
+  const char* unit;
+  PidIdx pid;
+  const char* fmt;
 };
 static const SimpleCell SIMPLE_CELLS[6] = {
-  {"转速 RPM", P_RPM, "%.0f", TFT_RED},
-  {"车速 km/h", P_SPEED, "%.0f", TFT_BLUE},
-  {"水温 °C", P_COOLANT, "%.0f", TFT_CYAN},
-  {"电压 V", P_VOLT, "%.1f", TFT_PURPLE},
-  {"进气温度 °C", P_INTAKE_T, "%.0f", TFT_GREEN},
-  {"负荷 %", P_LOAD, "%.0f", TFT_ORANGE},
+  {"车速", "km/h", P_SPEED, "%.0f"},
+  {"转速", "RPM", P_RPM, "%.0f"},
+  {"水温", "°C", P_COOLANT, "%.0f"},
+  {"电压", "V", P_VOLT, "%.1f"},
+  {"负荷", "%", P_LOAD, "%.0f"},
+  {"进气温度", "°C", P_INTAKE_T, "%.0f"},
 };
 
 struct SimpleCache {
   bool valid = false;
   char valStr[6][16];
+  uint16_t valCol[6] = {0};
   char timeStr[16];
   char runtimeStr[16];
   char cabinStr[16];
 };
 static SimpleCache s_simpleCache;
 
-// s_disp 无进气温度字段 (慢变量, 无需平滑): 直接读 g_vd, 有效性照常门控。
-// 2026-12-10 全页自检: 自检时取 s_demo.intakeTemp (fmtSimpleVal 自检免门控)。
 static float simpleCellValue(int i) {
   switch (i) {
-    case 0: return s_disp.rpm;
-    case 1: return s_disp.speed;
+    case 0: return s_disp.speed;
+    case 1: return s_disp.rpm;
     case 2: return s_disp.coolant;
     case 3: return s_disp.volt;
-    case 4: return g_selfTest ? s_demo.intakeTemp : g_vd.intakeTemp;
-    default: return s_disp.load;
-  }
-}
-
-// 简表页小图标 (v12 效果图定版, 16×16, 线条/几何图形, 无位图; 颜色=格子强调色)。
-// 只在全量重画时画一次 (静态, 不随数值变)。图标盒不超出 16×16 (底边留 1px,
-// 不碰数值行 y+20)。
-static void drawSimpleIcon(int ix, int iy, int idx, uint16_t ac) {
-  int cx = ix + 8, cy = iy + 8;
-  switch (idx) {
-    case 0: {  // 转速: 带刻度转速表盘 (圆圈 + 刻度 + 指针)
-      g_draw->drawCircle(cx, cy, 7, ac);
-      for (int k = 0; k < 7; k++) {
-        static const float tickDeg[7] = {225, 270, 315, 0, 45, 90, 135};
-        int x0, y0, x1, y1;
-        polar(cx, cy, 6, tickDeg[k], x0, y0);
-        polar(cx, cy, 4, tickDeg[k], x1, y1);
-        g_draw->drawLine(x0, y0, x1, y1, ac);
-      }
-      int nx, ny;
-      polar(cx, cy, 5, 40, nx, ny);  // 指针指右上 (效果图同款)
-      g_draw->drawLine(cx, cy, nx, ny, ac);
-      g_draw->fillCircle(cx, cy, 1, ac);
-      break;
-    }
-    case 1: {  // 车速: 带刻度小表盘 (3/4 圆弧 + 刻度 + 指针)
-      drawArcBand(cx, cy, 6, 7, 225, 495, ac);
-      for (int k = 0; k < 7; k++) {
-        static const float tickDeg[7] = {225, 270, 315, 0, 45, 90, 135};
-        int x0, y0, x1, y1;
-        polar(cx, cy, 6, tickDeg[k], x0, y0);
-        polar(cx, cy, 4, tickDeg[k], x1, y1);
-        g_draw->drawLine(x0, y0, x1, y1, ac);
-      }
-      int nx, ny;
-      polar(cx, cy, 5, 45, nx, ny);
-      g_draw->drawLine(cx, cy, nx, ny, ac);
-      g_draw->fillCircle(cx, cy, 1, ac);
-      break;
-    }
-    case 2:  // 水温: 温度计 (管 + 底端圆泡)
-      g_draw->drawRoundRect(ix + 5, iy + 1, 6, 11, 3, ac);
-      g_draw->fillCircle(cx, iy + 12, 3, ac);
-      break;
-    case 3: {  // 电压: 闪电 (六边形按 (7,9) 扇形剖分为 4 个三角形, 均在形内)
-      g_draw->fillTriangle(ix + 7, iy + 9, ix + 3, iy + 9, ix + 9, iy + 0, ac);
-      g_draw->fillTriangle(ix + 7, iy + 9, ix + 9, iy + 0, ix + 9, iy + 6, ac);
-      g_draw->fillTriangle(ix + 7, iy + 9, ix + 9, iy + 6, ix + 13, iy + 6, ac);
-      g_draw->fillTriangle(ix + 7, iy + 9, ix + 13, iy + 6, ix + 5, iy + 15, ac);
-      break;
-    }
-    case 4:  // 进气温度: AIR 图标 (进气箭头 + 空气滤清盒, 行业标准)
-      g_draw->drawLine(cx, iy + 1, cx, iy + 7, ac);
-      g_draw->drawLine(cx, iy + 7, cx - 3, iy + 4, ac);
-      g_draw->drawLine(cx, iy + 7, cx + 3, iy + 4, ac);
-      g_draw->drawRect(ix + 1, iy + 10, 14, 5, ac);
-      g_draw->drawLine(ix + 3, iy + 12, ix + 13, iy + 12, ac);
-      break;
-    default:  // 负荷: 发动机故障灯造型 (MIL, 照用户参考图)
-      g_draw->fillRoundRect(ix + 5, iy + 1, 6, 2, 1, ac);    // 顶部进气口横条
-      g_draw->fillRect(ix + 7, iy + 3, 2, 2, ac);            // 进气口竖茎
-      g_draw->drawLine(ix + 5, iy + 4, ix + 3, iy + 6, ac);  // 缸体左上斜边
-      g_draw->drawLine(ix + 3, iy + 6, ix + 3, iy + 11, ac);
-      g_draw->drawLine(ix + 3, iy + 11, ix + 5, iy + 13, ac);
-      g_draw->drawLine(ix + 5, iy + 13, ix + 11, iy + 13, ac);
-      g_draw->drawLine(ix + 11, iy + 13, ix + 11, iy + 11, ac);
-      g_draw->drawLine(ix + 5, iy + 4, ix + 9, iy + 4, ac);  // 缸体顶边
-      g_draw->drawLine(ix + 9, iy + 4, ix + 11, iy + 5, ac);
-      g_draw->drawLine(ix + 11, iy + 5, ix + 11, iy + 7, ac);
-      g_draw->drawLine(ix + 11, iy + 7, ix + 13, iy + 7, ac);  // 排气管 U 形
-      g_draw->drawLine(ix + 13, iy + 7, ix + 13, iy + 11, ac);
-      g_draw->drawLine(ix + 13, iy + 11, ix + 11, iy + 11, ac);
-      g_draw->fillRoundRect(ix + 1, iy + 5, 2, 7, 1, ac);    // 左边机油尺管
-      g_draw->drawLine(ix + 2, iy + 8, ix + 3, iy + 8, ac);  // 尺管与缸体连接
-      break;
+    case 4: return s_disp.load;
+    default: return g_selfTest ? s_demo.intakeTemp : g_vd.intakeTemp;
   }
 }
 
@@ -3704,13 +3641,16 @@ static void updateSimpleTopBar(bool force) {
   char timeBuf[16];
   drawGpsTime(timeBuf, sizeof timeBuf);
   if (force || strcmp(timeBuf, s_simpleCache.timeStr) != 0) {
-    g_draw->fillRect(10, 4, 48, 12, SIMPLE_BG);
-    drawCjkSpr(10, 4, timeBuf, FONT_CJK_12, TFT_WHITE);
+    g_draw->fillRect(12, 2, 52, 20, SIMPLE_BG);
+    g_draw->setTextFont(2);
+    g_draw->setTextColor(TFT_WHITE, TFT_WHITE);
+    g_draw->setTextDatum(TL_DATUM);
+    g_draw->setCursor(14, 4);
+    g_draw->print(timeBuf);
     strncpy(s_simpleCache.timeStr, timeBuf, sizeof s_simpleCache.timeStr - 1);
     s_simpleCache.timeStr[sizeof s_simpleCache.timeStr - 1] = 0;
   }
-  // 运行时间居中: >=1 小时显 H:MM, 否则 MM:SS (与草图 "23:13" 同款);
-  // B8 口径: 与 Moto 同门控 (obdPidValid(P_RUNTIME)), 无效时显 "--"。
+  // 运行时间: >=1 小时 H:MM, 否则 MM:SS; obdPidValid(P_RUNTIME) 门控。
   char rt[16];
   float rtS = g_selfTest ? s_demo.runtimeS : g_vd.runtimeS;
   if (g_selfTest || obdPidValid(P_RUNTIME)) {
@@ -3724,71 +3664,73 @@ static void updateSimpleTopBar(bool force) {
     snprintf(rt, sizeof rt, "--");
   }
   if (force || strcmp(rt, s_simpleCache.runtimeStr) != 0) {
-    int rw = cjkStrWidth(rt, FONT_CJK_12);
-    g_draw->fillRect(100, 4, 120, 12, SIMPLE_BG);
-    drawCjkSpr(160 - rw / 2, 4, rt, FONT_CJK_12, TFT_WHITE);
+    g_draw->fillRect(66, 2, 110, 20, SIMPLE_BG);
+    drawCjkSpr(68, 5, "运行", FONT_CJK_12, TFT_WHITE);
+    g_draw->setTextFont(2);
+    g_draw->setTextColor(TFT_WHITE, TFT_WHITE);
+    g_draw->setTextDatum(TL_DATUM);
+    g_draw->setCursor(96, 4);
+    g_draw->print(rt);
     strncpy(s_simpleCache.runtimeStr, rt, sizeof s_simpleCache.runtimeStr - 1);
     s_simpleCache.runtimeStr[sizeof s_simpleCache.runtimeStr - 1] = 0;
   }
   char tmp[16];
-  if (g_vd.cabinValid) snprintf(tmp, sizeof tmp, "%.0f°C", g_vd.cabinTemp);
-  else snprintf(tmp, sizeof tmp, "--°C");
+  if (g_vd.cabinValid) snprintf(tmp, sizeof tmp, "车内 %.0f°C", g_vd.cabinTemp);
+  else snprintf(tmp, sizeof tmp, "车内 --°C");
   if (force || strcmp(tmp, s_simpleCache.cabinStr) != 0) {
-    int tw = cjkStrWidth(tmp, FONT_CJK_12);
-    g_draw->fillRect(264, 4, 48, 12, SIMPLE_BG);
-    drawCjkSpr(312 - tw, 4, tmp, FONT_CJK_12, TFT_WHITE);
+    int tw = cjkStrWidth(tmp, FONT_CJK_16);
+    g_draw->fillRect(228, 2, 88, 20, SIMPLE_BG);
+    drawCjkSpr(314 - tw, 3, tmp, FONT_CJK_16, TFT_WHITE);
     strncpy(s_simpleCache.cabinStr, tmp, sizeof s_simpleCache.cabinStr - 1);
     s_simpleCache.cabinStr[sizeof s_simpleCache.cabinStr - 1] = 0;
   }
 }
 
-// 数值区: 先填深蓝黑底擦旧字再画新字 (透明底, 不画色块); 字符串不变跳过, 不闪屏。
-// 数值墨区约在 y+24..y+62, 不碰底部色线 (y+65 起)。数值 font6 居中 (v12 效果图):
-// 擦除区 (x+16 起宽 126) 覆盖所有居中位置 (最宽 "8000" 约 108px, 居中起于 x+21)。
 static void updateSimpleValues(bool force) {
   for (int i = 0; i < 6; i++) {
     char buf[16];
-    fmtSimpleVal(buf, sizeof buf, simpleCellValue(i), SIMPLE_CELLS[i].pid, SIMPLE_CELLS[i].fmt);
-    if (!force && strcmp(buf, s_simpleCache.valStr[i]) == 0) continue;
-    int cx = SIMPLE_X0 + (i % 2) * (SIMPLE_CW + SIMPLE_GX);
-    int cy = SIMPLE_Y0 + (i / 2) * (SIMPLE_CH + SIMPLE_GY);
-    g_draw->fillRect(cx + SIMPLE_BAR_W + 6, cy + 20, SIMPLE_CW - SIMPLE_BAR_W - 14, 48, SIMPLE_BG);
-    uint16_t col = (strcmp(buf, "--") == 0) ? C_DIM : TFT_WHITE;
+    float v = simpleCellValue(i);
+    fmtSimpleVal(buf, sizeof buf, v, SIMPLE_CELLS[i].pid, SIMPLE_CELLS[i].fmt);
+    bool noData = (strcmp(buf, "--") == 0);
+    uint16_t col = TFT_WHITE;
+    if (noData) col = SIMPLE_DIM;
+    else if (i == 0) {  // 车速变色 (按显示取整值分档)
+      int s = (int)(v + 0.5f);
+      col = s <= 50 ? TFT_WHITE : s <= 80 ? SIMPLE_GREEN
+            : s <= 110 ? SIMPLE_ORANGE : SIMPLE_RED;
+    } else if (i == 2 && v >= 105.0f) col = SIMPLE_RED;
+    if (!force && strcmp(buf, s_simpleCache.valStr[i]) == 0 &&
+        col == s_simpleCache.valCol[i]) continue;
+    int cx = (i % 2 == 0) ? 4 : 162;
+    int cy = 28 + (i / 2) * 71;
+    g_draw->fillRect(cx + 6, cy + 20, 142, 44, SIMPLE_CARD);
     g_draw->setTextFont(6);
     int vw = g_draw->textWidth(buf);
-    int vx = cx + (SIMPLE_CW - vw) / 2;
-    g_draw->setTextColor(col, col);  // 透明底 (King 同款写法, 单参留粘性黑 bg)
-    g_draw->setCursor(vx, cy + 20);
+    g_draw->setTextColor(col, col);
+    g_draw->setCursor(cx + 146 - vw, cy + 19);
     g_draw->print(buf);
     strncpy(s_simpleCache.valStr[i], buf, sizeof s_simpleCache.valStr[i] - 1);
     s_simpleCache.valStr[i][sizeof s_simpleCache.valStr[i] - 1] = 0;
+    s_simpleCache.valCol[i] = col;
   }
 }
 
 static void drawSimplePage(bool force) {
-  if (!s_simpleCache.valid) force = true;  // 首帧/缓存失效一律全量重画
+  if (!s_simpleCache.valid) force = true;
   if (force) {
     g_draw->fillScreen(SIMPLE_BG);
-    g_draw->drawFastHLine(0, 20, 320, SIMPLE_DIV);  // 顶栏分隔线
-    // 静态只在全量时画: 细浅色圆角描边 + 左粗色条 + 底部色线 + 图标 + 标签。
+    g_draw->fillRect(6, 5, 3, 14, SIMPLE_CYAN);
+    g_draw->drawFastHLine(0, 23, 320, SIMPLE_LINE);
     for (int i = 0; i < 6; i++) {
-      int cx = SIMPLE_X0 + (i % 2) * (SIMPLE_CW + SIMPLE_GX);
-      int cy = SIMPLE_Y0 + (i / 2) * (SIMPLE_CH + SIMPLE_GY);
-      uint16_t ac = SIMPLE_CELLS[i].accent;
-      g_draw->drawRoundRect(cx, cy, SIMPLE_CW, SIMPLE_CH, 6, SIMPLE_OUTLINE);
-      // 左色条: 左侧圆角贴合描边, 右侧直边
-      g_draw->fillRoundRect(cx, cy, SIMPLE_BAR_W + 2, SIMPLE_CH, 6, ac);
-      g_draw->fillRect(cx + 6, cy, SIMPLE_BAR_W - 4, SIMPLE_CH, ac);
-      // 底部色线: 自色条右缘起, 右端内收 2px 贴合圆角
-      g_draw->fillRect(cx + SIMPLE_BAR_W, cy + SIMPLE_CH - SIMPLE_LINE_H,
-                       SIMPLE_CW - SIMPLE_BAR_W - 2, SIMPLE_LINE_H, ac);
-      drawSimpleIcon(cx + SIMPLE_BAR_W + 6, cy + 4, i, ac);
-      // 50 号第二阶段 step 1：六格标签改灰度 16px，同坐标 (cx+36, cy+4)。
-      // 本文件即字库定义单元，用 FONT_GRAY4_16（与问候语同款）；force 入页时先
-      // fillScreen(SIMPLE_BG)，背景干净；每格标签只画一次，状态态不重画标签。
-      drawCjkSprGray4(cx + SIMPLE_LABEL_X, cy + 4, SIMPLE_CELLS[i].label,
-                      FONT_GRAY4_16, TFT_WHITE);
-      s_simpleCache.valStr[i][0] = 0;  // 逼下次 updateSimpleValues 全画数值
+      int cx = (i % 2 == 0) ? 4 : 162;
+      int cy = 28 + (i / 2) * 71;
+      g_draw->fillRoundRect(cx, cy, 154, 68, 6, SIMPLE_CARD);
+      // 左侧竖条: 第一行青, 其余暗线色 (外部稿原样)
+      g_draw->fillRect(cx, cy + 10, 3, 48, i < 2 ? SIMPLE_CYAN : SIMPLE_LINE);
+      drawCjkSpr(cx + 10, cy + 6, SIMPLE_CELLS[i].label, FONT_CJK_12, SIMPLE_LABEL);
+      int uw = cjkStrWidth(SIMPLE_CELLS[i].unit, FONT_CJK_12);
+      drawCjkSpr(cx + 146 - uw, cy + 3, SIMPLE_CELLS[i].unit, FONT_CJK_12, SIMPLE_LABEL);
+      s_simpleCache.valStr[i][0] = 0;
     }
     s_simpleCache.timeStr[0] = 0;
     s_simpleCache.runtimeStr[0] = 0;
@@ -4152,7 +4094,7 @@ static void restoreKingPill() {
     for (int x = s_restorePillX; x < s_restorePillX + s_restorePillW; x++)
       g_draw->drawPixel(x, y, kingDialPixelColor(x, y, s_kingCache.sweepEnd, s_kingCache.sweepColor));
   // 阶段 6 修正 (T13 发现, v1.1 分析遗漏): 药丸矩形 (y221..237) 完全落在底部黑梯形遮罩
-  // (drawKingTrapezoid, y201..237, 最上层) 内; kingDialPixelColor 不含梯形, 只画它会留下渐变/
+  // (drawKingTrapezoid, y209..245, 最上层) 内; kingDialPixelColor 不含梯形, 只画它会留下背景/
   // 表盘色而非黑梯形。补画梯形 (固定黑, 幂等, 只覆盖梯形区, 不碰其他像素)。
   drawKingTrapezoid();
 }

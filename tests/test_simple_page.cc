@@ -1,14 +1,9 @@
 // ============================================================
-// 简表页专项主机测试 (PAGE_SIMPLE 2026-12-08 新增, 第 12 页)
-// 照用户手绘草图: 深蓝黑底, 2 列 × 3 行圆角方框, 细浅色描边,
-// 每格左侧粗色条 + 底部色线 (同色, 红/蓝/青/紫/绿/橙);
-// 标签左边 16px 小图标 (v12 效果图: 转速表盘/小表盘/温度计/闪电/AIR/发动机故障灯),
-// 中文标签左上大字 (FONT_CJK_16) + 数值下方大字 (font6 居中),
-// 无背景图/动画/渐变; 顶栏时间左/运行时间中/温度右 (无 WiFi/简表/OBD);
-// 无数据显 "--" (透明底, 不画色块); 排在 Radar 之后、小智页之前、短按循环内。
-// 测: 布局几何镜像 (格子不越界、不重叠、图标/标签/数值放得下) +
-// 数值格式化镜像 (有效->数字, 无效->"--") + 运行时间格式镜像 +
-// 短按循环镜像 + 真实源码检查 (防镜像漂移)。
+// 简表页专项主机测试 (PAGE_SIMPLE, fix20 外部改版 page10)
+// 六大格 154x68 (x4/162, y28/99/170): 车速/转速/水温/电压/负荷/进气温度,
+// 标签 CJK_12 左上 + 单位 CJK_12 右上 + 数值 font6 右对齐, 左侧竖条
+// (第一行青, 其余暗线色); 车速变色分档; 顶栏时间+运行左/车内温度右;
+// 无数据 "--" 灰。测: 布局几何镜像 + 格式化镜像 + 源码检查。
 // 用法: g++ -std=c++17 test_simple_page.cc -o test_simple_page
 //       ./test_simple_page [gauge 源码目录] [board 目录]
 // ============================================================
@@ -38,10 +33,8 @@ static bool contains(const std::string& hay, const std::string& needle) {
 
 // ---- 布局镜像 (与固件 ui.cpp SIMPLE_* 常量一致) ----
 static const int SW = 320, SH = 240;
-static const int SX0 = 6, SY0 = 22, SCW = 150, SCH = 69, SGX = 8, SGY = 4;
-static const int SBAR_W = 10, SLINE_H = 4;  // 左色条宽 / 底部色线高
-static const int SICON_S = 16, SICON_GAP = 4;  // 图标边长 / 图标与标签间距
-static const int SLABEL_X = SBAR_W + 6 + SICON_S + SICON_GAP;  // 标签 x (36)
+static const int SX0 = 4, SY0 = 28, SCW = 154, SCH = 68, SGX = 4, SGY = 3;
+static const int SBAR_W = 3;  // 左侧竖条宽
 // CJK16: 汉字 16px/字, ASCII 8px/字; "°" 为 2 字节 UTF-8, 按 CJK 字库 16px 计;
 // font6 数字约 27px/字 (King 注释: 三位数 81px)
 static int cjk16Width(const char* s) {
@@ -71,7 +64,7 @@ int main(int argc, char** argv) {
   Rect cells[6];
   for (int i = 0; i < 6; i++) {
     cells[i] = {SX0 + (i % 2) * (SCW + SGX), SY0 + (i / 2) * (SCH + SGY), SCW, SCH};
-    CHECK(cells[i].x >= 0 && cells[i].y >= 20, "cell inside screen top");
+    CHECK(cells[i].x >= 0 && cells[i].y >= 24, "cell inside screen top");
     CHECK(cells[i].x + cells[i].w <= SW && cells[i].y + cells[i].h <= SH, "cell inside screen");
   }
   for (int i = 0; i < 6; i++)
@@ -80,39 +73,33 @@ int main(int argc, char** argv) {
                      cells[i].y < cells[j].y + cells[j].h && cells[j].y < cells[i].y + cells[i].h;
       CHECK(!overlap, "cells do not overlap");
     }
-  // 行列间距与参考图一致: 左右边距 6, 行距 4, 列距 8
-  CHECK(cells[1].x - (cells[0].x + cells[0].w) == SGX, "col gap 8");
-  CHECK(cells[2].y - (cells[0].y + cells[0].h) == SGY, "row gap 4");
-  CHECK(cells[5].y + cells[5].h <= SH - 2, "bottom margin kept");
+  // 外部版: 左右边距 4, 列距 4, 行距 3, 底边 y238
+  CHECK(cells[1].x - (cells[0].x + cells[0].w) == SGX, "col gap 4");
+  CHECK(cells[2].y - (cells[0].y + cells[0].h) == SGY, "row gap 3");
+  CHECK(cells[5].y + cells[5].h == 238, "bottom edge 238");
 
-  // ---- 2. 图标/标签/数值放得下 ----
-  // 图标 16×16 在 (x+16, y+4), 底边 y+20 恰为数值行顶 (不重叠); 标签 x=36 (图标后),
-  // 右留 8px: 最长标签 "进气温度 °C" (96px) <= 150-36-8=106
-  CHECK(4 + SICON_S == 20, "icon bottom meets value row top");
-  CHECK(SLABEL_X == 36, "label x = 36 (bar+6+icon+gap)");
-  const char* labels[6] = {"转速 RPM", "车速 km/h", "水温 °C", "电压 V", "进气温度 °C", "负荷 %"};
+  // ---- 2. 标签/单位/数值放得下 ----
+  // 标签 CJK_12 左上 (x+10), 单位 CJK_12 右上 (右缘 x+146), 数值 font6
+  // 右对齐 (右缘 x+146, 顶 y+19); 最宽数值 "8000" 约 108px <= 140
+  const char* labels[6] = {"车速", "转速", "水温", "电压", "负荷", "进气温度"};
+  const char* units[6] = {"km/h", "RPM", "°C", "V", "%", "°C"};
   for (int i = 0; i < 6; i++) {
-    int w = cjk16Width(labels[i]);
+    int lw = (int)strlen(labels[i]) / 3 * 12;  // CJK_12 汉字 12px/字
     char msg[64];
-    snprintf(msg, sizeof msg, "label %d fits cell after icon (%d<=106)", i, w);
-    CHECK(w <= SCW - SLABEL_X - 8, msg);
+    snprintf(msg, sizeof msg, "label %d fits cell left (%d<=80)", i, lw);
+    CHECK(lw <= 80, msg);
+    snprintf(msg, sizeof msg, "unit %d present", i);
+    CHECK(units[i][0] != 0, msg);
   }
-  // 数值 font6 居中 (v12 效果图): 最宽 "8000" 约 108px, 居中起于 (150-108)/2=21,
-  // 止于 129, 左右各留 >=8px
-  const char* worstVals[6] = {"8000", "180", "120", "13.8", "85", "100"};
+  const char* worstVals[6] = {"180", "8000", "120", "13.8", "100", "85"};
   for (int i = 0; i < 6; i++) {
     int w = (int)strlen(worstVals[i]) * 27;
-    // "13.8" 的小数点窄, 按 27px/字算是上限估计
     char msg[64];
-    snprintf(msg, sizeof msg, "value %d centered fits cell (%d<=134)", i, w);
-    CHECK(w <= SCW - 16, msg);
+    snprintf(msg, sizeof msg, "value %d right-aligned fits cell (%d<=140)", i, w);
+    CHECK(w <= SCW - 14, msg);
   }
-  // 标签行 (y+4, 高 16) 与数值行 (y+20, 高 48) 不重叠、不出格;
-  // 数值字元墨区约 y+24..y+62, 不碰底部色线 (y+65 起)
-  CHECK(4 + 16 <= 20, "label row above value row");
-  CHECK(20 + 48 <= SCH, "value row inside cell");
-  CHECK(SCH - SLINE_H == 65, "bottom accent line at cell bottom");
-  CHECK((SCW - 108) / 2 + 108 <= SCW - 8, "centered value 8000 ends before right edge");
+  CHECK(6 + 12 <= 19, "label row above value row");
+  CHECK(19 + 48 <= SCH, "value row inside cell");
 
   // ---- 3. 数值格式化镜像 (与固件 fmtSimpleVal 同款: 无效->"--") ----
   auto fmtVal = [](char* buf, size_t n, float v, bool valid, const char* fmt) {
@@ -178,48 +165,28 @@ int main(int argc, char** argv) {
     char msg[64];
     snprintf(msg, sizeof msg, "SIMPLE_CELLS has label %s", labels[i]);
     CHECK(contains(uiCpp, labels[i]), msg);
+    snprintf(msg, sizeof msg, "SIMPLE_CELLS has unit %s", units[i]);
+    CHECK(contains(uiCpp, units[i]), msg);
   }
-  // 6 格强调色互不相同 (照用户草图: 红/蓝/青/紫/绿/橙)
-  const char* colors[6] = {"TFT_RED", "TFT_BLUE", "TFT_CYAN", "TFT_PURPLE", "TFT_GREEN", "TFT_ORANGE"};
-  for (int i = 0; i < 6; i++) {
-    char msg[64];
-    snprintf(msg, sizeof msg, "SIMPLE_CELLS has accent %s", colors[i]);
-    CHECK(contains(uiCpp, colors[i]), msg);
-  }
-  // 数值透明底 (King 同款 setTextColor(col, col)), 不画填充色块
   {
-    size_t a = uiCpp.find("// ---------------- 简表页 (第 12 页, PAGE_SIMPLE, 2026-12-08 新增)");
+    size_t a = uiCpp.find("// ---------------- 简表页 (PAGE_SIMPLE, fix20 外部改版 page10)");
     size_t b = uiCpp.find("// ---------------- 页面分发", a);
     CHECK(a != std::string::npos && b != std::string::npos, "simple page section found");
-    std::string sec = uiCpp.substr(a, b - a);
+    std::string sec = (a != std::string::npos && b != std::string::npos)
+                          ? uiCpp.substr(a, b - a) : std::string();
     CHECK(contains(sec, "setTextColor(col, col)"), "simple values use transparent bg");
-    CHECK(contains(sec, "FONT_CJK_16"), "labels use CJK16");
+    CHECK(contains(sec, "FONT_CJK_12"), "labels/units use CJK12");
     CHECK(contains(sec, "setTextFont(6)"), "values use font6");
-    CHECK(contains(sec, "drawRoundRect"), "cells have thin light outline");
-    CHECK(contains(sec, "SIMPLE_BG"), "page uses dark blue-black bg");
-    CHECK(contains(sec, "SIMPLE_OUTLINE"), "outline uses light color");
-    CHECK(contains(sec, "SIMPLE_BAR_W"), "left accent bar width defined");
-    CHECK(contains(sec, "SIMPLE_LINE_H"), "bottom accent line height defined");
-    CHECK(contains(sec, "SIMPLE_ICON_S"), "icon size defined");
-    CHECK(contains(sec, "SIMPLE_LABEL_X"), "label x after icon defined");
-    CHECK(contains(sec, "drawSimpleIcon"), "icons drawn");
-    CHECK(contains(sec, "drawSimpleIcon(cx + SIMPLE_BAR_W + 6, cy + 4, i, ac)"), "icon at (x+16, y+4)");
-    CHECK(contains(sec, "drawCjkSprGray4(cx + SIMPLE_LABEL_X, cy + 4"), "label at x+36 after icon (gray4 16px, 50号)");
-    CHECK(contains(sec, "textWidth(buf)"), "value width measured for centering");
-    CHECK(contains(sec, "(SIMPLE_CW - vw) / 2"), "value centered");
-    CHECK(contains(sec, "drawCircle(cx, cy, 7, ac)"), "rpm icon: tachometer dial");
-    CHECK(contains(sec, "drawArcBand(cx, cy, 6, 7, 225, 495, ac)"), "speed icon: 3/4 arc dial");
-    CHECK(contains(sec, "drawRoundRect(ix + 5, iy + 1, 6, 11, 3, ac)"), "water temp icon: thermometer tube");
-    CHECK(contains(sec, "fillTriangle(ix + 7, iy + 9"), "voltage icon: lightning bolt");
-    CHECK(contains(sec, "drawRect(ix + 1, iy + 10, 14, 5, ac)"), "intake temp icon: AIR filter box");
-    CHECK(contains(sec, "fillRoundRect(ix + 1, iy + 5, 2, 7, 1, ac)"), "load icon: MIL dipstick tube");
-    CHECK(contains(sec, "fillRoundRect(cx, cy, SIMPLE_BAR_W + 2"), "left accent bar drawn");
-    CHECK(contains(sec, "drawFastHLine(0, 20, 320, SIMPLE_DIV)"), "top bar divider drawn");
+    CHECK(contains(sec, "fillRoundRect(cx, cy, 154, 68, 6, SIMPLE_CARD)"), "cells 154x68 card");
+    CHECK(contains(sec, "SIMPLE_BG"), "page uses external bg");
+    CHECK(contains(sec, "i < 2 ? SIMPLE_CYAN : SIMPLE_LINE"), "accent bar cyan first row");
+    CHECK(contains(sec, "cx + 146 - vw"), "value right-aligned");
+    CHECK(contains(sec, "s <= 50 ? TFT_WHITE : s <= 80 ? SIMPLE_GREEN"), "speed color bands");
+    CHECK(contains(sec, "drawFastHLine(0, 23, 320, SIMPLE_LINE)"), "top bar divider drawn");
     CHECK(contains(sec, "runtimeStr"), "top bar has runtime cache");
     CHECK(contains(sec, "P_RUNTIME"), "runtime gated by P_RUNTIME");
     CHECK(contains(sec, "g_vd.runtimeS"), "runtime reads g_vd.runtimeS");
-    CHECK(!contains(sec, "TFT_BLACK"), "no black fill in simple page (bg is dark navy)");
-    CHECK(!contains(sec, "C_GOLD"), "top bar temp is white, not gold");
+    CHECK(!contains(sec, "drawSimpleIcon"), "no icons in external simple page");
   }
   // 开机文案与 HELP、MCP 页范围同步到 13 页 (fix4 删 Round 页)
   CHECK(contains(mainCpp, "12 页:"), "boot banner says 12 pages (fix10)");

@@ -131,6 +131,91 @@ static bool vbAvgFuelValid() {
   return g_vd.tripKm > 0.1f && g_vd.avgFuel > 0.1f;
 }
 
+
+// ---------------- fix20 外部改版 (page07 GPS 等; page04 Arc新页 fix20b 已回退 fix19b,
+// 简表 page10 在 ui.cpp 同口径): 外部包布局说明坐标/RGB 原值, 字号映射现有档
+// (12/13/14px 标签->CJK_12, 15/16/17px->灰度16/CJK_16/PF_2, 20/22/28px->PF_4,
+// 38/44/54px->PF_6, 标题14px->灰度16)。静态只在 force 画, 动态 pdVal/手动
+// 缓存, 手动缓存一律在对应 Static 里失效 (fix12 档位消失教训)。 ----------------
+static const uint16_t EXT_BG    = VB_RGB(5, 8, 12);      // #05080C
+static const uint16_t EXT_CARD  = VB_RGB(16, 24, 33);    // #101821
+static const uint16_t EXT_LABEL = VB_RGB(143, 163, 184); // #8FA3B8
+static const uint16_t EXT_DIM   = VB_RGB(107, 119, 133); // #6B7785
+static const uint16_t EXT_LINE  = VB_RGB(36, 50, 64);    // #243240
+static const uint16_t EXT_GREEN = VB_RGB(53, 224, 122);  // #35E07A
+static const uint16_t EXT_AMBER = VB_RGB(255, 176, 32);  // #FFB020
+static const uint16_t EXT_RED   = VB_RGB(255, 64, 64);   // #FF4040
+static const uint16_t EXT_CYAN  = VB_RGB(53, 195, 255);  // #35C3FF
+static const uint16_t EXT_ORANGE = VB_RGB(255, 140, 26); // #FF8C1A
+
+// CJK_12 标签: cx 为中心 x, y 为顶边。
+static void extLabelC(int cx, int y, const char* txt, uint16_t color) {
+  drawCjkSpr(cx - cjkStrWidth(txt, FONT_CJK_12) / 2, y, txt, FONT_CJK_12, color);
+}
+// 顶栏: 青色竖条 + 灰度16 标题 + 分隔线 y23 (健康/GPS; 时间动态右上)。
+static void extTitleBar(const char* title) {
+  TFT_eSPI& tft = uiTft();
+  tft.fillRect(0, 0, 320, 240, EXT_BG);
+  tft.fillRect(6, 5, 3, 14, EXT_CYAN);
+  drawCjkSprGray4(14, 4, title, uiGray4Font16(), TFT_WHITE);
+  tft.drawLine(0, 23, 319, 23, EXT_LINE);
+}
+// 底栏一格静态标签 (CJK_12 居中, 顶边 y210) + 动态值手动缓存 (CJK_16 居中)。
+struct ExtFootCache { char txt[20] = ""; uint16_t col = 0; bool init = false; };
+static void extFootVal(ExtFootCache& c, int cx, const char* txt, uint16_t col) {
+  if (c.init && strcmp(txt, c.txt) == 0 && col == c.col) return;
+  uiTft().fillRect(cx - 39, 222, 78, 18, EXT_BG);
+  pdText(cx, 231, txt, col, PF_2, MC_DATUM);  // 底栏值全 ASCII, PF_2 16px
+  strncpy(c.txt, txt, sizeof c.txt - 1);
+  c.txt[sizeof c.txt - 1] = 0;
+  c.col = col;
+  c.init = true;
+}
+// 本趟里程/时间/平均油耗串 (Arc新页/GPS 底栏共用; 无行程数据显 "--")。
+static void extTripKmStr(char* buf, size_t n, bool* ok) {
+  float km = g_vd.tripKm;
+  bool good = g_vd.linked || km > 0.05f;
+  if (g_selfTest) {
+    float dKm = 0;
+    if (uiSelfTestDemo(NULL, NULL, NULL, NULL, NULL, NULL, &dKm, NULL, NULL,
+                       NULL, NULL, NULL, NULL)) { km = dKm; good = true; }
+  }
+  if (good) snprintf(buf, n, "%.1fkm", (double)km);
+  else snprintf(buf, n, "--");
+  if (ok) *ok = good;
+}
+static void extTripTimeStr(char* buf, size_t n, bool* ok) {
+  uint32_t sec = g_vd.tripSec;
+  bool good = g_vd.linked || sec > 0;
+  if (g_selfTest) {
+    float rtS = 0;
+    if (uiSelfTestDemo(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &rtS,
+                       NULL, NULL, NULL, NULL)) { sec = (uint32_t)rtS; good = true; }
+  }
+  if (good && sec >= 3600)
+    snprintf(buf, n, "%u:%02u", (unsigned)(sec / 3600),
+             (unsigned)((sec / 60) % 60));
+  else if (good)
+    snprintf(buf, n, "%02u:%02u", (unsigned)(sec / 60), (unsigned)(sec % 60));
+  else snprintf(buf, n, "--");
+  if (ok) *ok = good;
+}
+static void extAvgFuelStr(char* buf, size_t n, bool* ok) {
+  float avgV = g_vd.avgFuel;
+  bool good = vbAvgFuelValid();
+  if (g_selfTest) {
+    float dKm = 0, dAvg = 0;
+    if (uiSelfTestDemo(NULL, NULL, NULL, NULL, NULL, NULL, &dKm, &dAvg, NULL,
+                       NULL, NULL, NULL, NULL)) {
+      avgV = dAvg;
+      good = dKm > 0.1f && dAvg > 0.1f;
+    }
+  }
+  if (good) snprintf(buf, n, "%.1fL", (double)avgV);
+  else snprintf(buf, n, "--");
+  if (ok) *ok = good;
+}
+
 // 五页共用底栏 (分隔线 y=201、栏底、电压/运行/油耗三段)。
 // 静态标签只在 force 时画; 三个值每 tick 走 pdVal。
 // 49 号：三标签由 1-bit FONT_CJK_16 改 16px 4-bit 灰度（同几何替换：
@@ -144,30 +229,45 @@ static bool vbAvgFuelValid() {
 // 72px 仍不碰 "油耗" 标签 x=248, 各页共用)。
 // 弧形新页中段: 标签 "运行时间" (四字均在灰度字库内) x=120, 值框
 // (188,210,48,20) "15:38" 约 40px; 左值框止 x=116、右标签 x=248, 均不碰。
+// 共用底栏: Arc 原页/健康页保持 fix19b 原样 (冻结, 逐字节不变);
+// GPS 走 fix20 外部版底栏 (分隔线 y206 + CJK_12 标签上 + CJK_16 值下),
+// 字段本趟里程/本趟时间/平均油耗 (外部版电压/运行时间/发动机负荷与
+// GPS 无关属凑数, 按评审换真实行程字段)。
+static ExtFootCache s_gpsFootCache[3];
 static void vbFooterStatic(uint8_t page) {
   TFT_eSPI& tft = uiTft();
+  if (page == PAGE_VB_GPS) {
+    tft.drawLine(0, 206, 319, 206, EXT_LINE);
+    const char* labels[3] = {"本趟里程", "本趟时间", "平均油耗"};
+    const int cx[3] = {53, 160, 266};
+    for (int i = 0; i < 3; i++) {
+      extLabelC(cx[i], 210, labels[i], EXT_LABEL);
+      s_gpsFootCache[i].init = false;  // 静态重画后强制动态重画 (fix12 教训)
+    }
+    return;
+  }
+  if (page == PAGE_VB_HEALTH) {
+    // fix19: 健康底栏不再与格内重复 (原电压/运行时间/油耗), 换三项活数据
+    // 点火提前/短期修正/长期修正; 标签上 (CJK_12 y204) 数值下 (PF_2 y219),
+    // 三栏竖分隔, 与 Arc 新页底栏同口径。
+    tft.drawLine(0, 201, 320, 201, VB_DIV);
+    tft.fillRect(0, 202, 320, 38, VB_FOOTBG);
+    tft.drawLine(0, 202, 320, 202, VB_FOOT_L2);
+    tft.drawLine(106, 202, 106, 239, VB_DIV);
+    tft.drawLine(213, 202, 213, 239, VB_DIV);
+    drawCjkSpr(53 - cjkStrWidth("点火提前", FONT_CJK_12) / 2, 204, "点火提前", FONT_CJK_12, C_DIM);
+    drawCjkSpr(160 - cjkStrWidth("短期修正", FONT_CJK_12) / 2, 204, "短期修正", FONT_CJK_12, C_DIM);
+    drawCjkSpr(266 - cjkStrWidth("长期修正", FONT_CJK_12) / 2, 204, "长期修正", FONT_CJK_12, C_DIM);
+    return;
+  }
   tft.drawLine(0, 201, 320, 201, VB_DIV);
   tft.fillRect(0, 202, 320, 38, VB_FOOTBG);
   tft.drawLine(0, 202, 320, 202, VB_FOOT_L2);
   drawCjkSprGray4(8, 211, "电压", uiGray4Font16(), TFT_WHITE);
-  if (page == PAGE_VB_ARC2) {
-    drawCjkSprGray4(120, 211, "运行时间", uiGray4Font16(), TFT_WHITE);
-  } else if (page == PAGE_VB_GPS || page == PAGE_VB_HEALTH) {
-    // GPS 中段换运行时间 (fix4); 健康中段换运行时间 (fix16, 用户令):
-    // 标签 64px + 值 41px = 105px, 中段仅 106px,
-    // 标签左移至 x110、值框右移至 x176 (2px 间隙)。
-    drawCjkSprGray4(110, 211, "运行时间", uiGray4Font16(), TFT_WHITE);
-  } else {
-    // fix15: Arc 底栏中段原 "流速" (燃油流速 0x5E ECU 不回, 恒 "--" 死格)
-    // 换运行时间 (0x1F 活), 标签 "运行"; 用户未选、暂定运行时间, 可改。
-    drawCjkSprGray4(128, 211, "运行", uiGray4Font16(), TFT_WHITE);
-  }
-  if (page == PAGE_VB_GPS) {
-    // GPS 右段换负荷 (fix4): 标签左移至 x240、值框加宽右对齐 (276,210,36,20)。
-    drawCjkSprGray4(240, 211, "负荷", uiGray4Font16(), TFT_WHITE);
-  } else {
-    drawCjkSprGray4(248, 211, "油耗", uiGray4Font16(), TFT_WHITE);
-  }
+  // fix15: Arc 底栏中段原 "流速" (燃油流速 0x5E ECU 不回, 恒 "--" 死格)
+  // 换运行时间 (0x1F 活), 标签 "运行"; 用户未选、暂定运行时间, 可改。
+  drawCjkSprGray4(128, 211, "运行", uiGray4Font16(), TFT_WHITE);
+  drawCjkSprGray4(248, 211, "油耗", uiGray4Font16(), TFT_WHITE);
 }
 
 // 运行时间串 (与简表同格式同门控: >=1h 显 H:MM, 否则 MM:SS; 自检读演示值,
@@ -199,35 +299,32 @@ static void vbRuntimeStr(char* buf, size_t n) {
 
 static void vbFooterDynamic(uint8_t page) {
   char b[16];
-  vbPidStr(P_VOLT, "%.1fV", b, sizeof b);
-  pdVal(VB_S_FOOT_VOLT, 44, 210, 72, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);
-  // 中段按页换数据 (与 vbFooterStatic 标签对应): Arc/健康/GPS/弧形新页
-  // 均为运行时间 (MM:SS, 见 vbRuntimeStr, obdPidValid 门控, 无效 "--");
-  // fix4: Round 页已删, 长期修正分支随之删除; fix15 Arc 流速死格、
-  // fix16 健康油量死格先后换运行时间, 底栏中段已无死格。
-  // 弧形新页值框 (188,210,48,20), 与他页 (164,210,72,20) 不同坐标;
-  // pdVal 缓存含坐标, 换页时 pdValReset 亦已清缓存, 不串页。
-  if (page == PAGE_VB_ARC2) {
-    vbRuntimeStr(b, sizeof b);
-    pdVal(VB_S_FOOT_FUEL, 188, 210, 48, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);
-  } else if (page == PAGE_VB_GPS || page == PAGE_VB_HEALTH) {
-    // GPS (fix4) / 健康 (fix16) 中段运行时间: 值框 (176,210,44,20),
-    // 与标签 (110,211) 对应; pdVal 缓存含文本+坐标, 整页重建 force 时
-    // pdValReset 失效必重画, 无脏缓存消失问题。
-    vbRuntimeStr(b, sizeof b);
-    pdVal(VB_S_FOOT_FUEL, 176, 210, 44, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);
-  } else {
-    // fix15: Arc 中段运行时间 (vbRuntimeStr, 与 GPS/健康/Arc新页同格式同门控,
-    // 无数据 "--")。
-    vbRuntimeStr(b, sizeof b);
-    pdVal(VB_S_FOOT_FUEL, 164, 210, 72, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);
-  }
-  // GPS 右段换负荷 (fix4): P_LOAD %, 值框 (276,210,36,20) 右对齐; 他页仍平均油耗。
   if (page == PAGE_VB_GPS) {
-    vbPidStr(P_LOAD, "%.0f%%", b, sizeof b);
-    pdVal(VB_S_FOOT_AVG, 276, 210, 36, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TR_DATUM);
+    const int cx[3] = {53, 160, 266};
+    bool ok = false;
+    extTripKmStr(b, sizeof b, &ok);
+    extFootVal(s_gpsFootCache[0], cx[0], b, ok ? TFT_WHITE : EXT_DIM);
+    extTripTimeStr(b, sizeof b, &ok);
+    extFootVal(s_gpsFootCache[1], cx[1], b, ok ? TFT_WHITE : EXT_DIM);
+    extAvgFuelStr(b, sizeof b, &ok);
+    extFootVal(s_gpsFootCache[2], cx[2], b, ok ? TFT_WHITE : EXT_DIM);
     return;
   }
+  if (page == PAGE_VB_HEALTH) {
+    // fix19: 点火提前 (0x0E, °) / 短期修正 (0x06, %) / 长期修正 (0x07, %),
+    // 均已验活; 无数据 "--" (vbPidStr 门控)。槽位复用底栏三槽。
+    vbPidStr(P_TIMING, "%.1f", b, sizeof b);
+    pdVal(VB_S_FOOT_VOLT, 3, 219, 100, 18, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
+    vbPidStr(P_STFT, "%+.0f%%", b, sizeof b);
+    pdVal(VB_S_FOOT_FUEL, 110, 219, 100, 18, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
+    vbPidStr(P_LTFT, "%+.0f%%", b, sizeof b);
+    pdVal(VB_S_FOOT_AVG, 216, 219, 100, 18, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
+    return;
+  }
+  vbPidStr(P_VOLT, "%.1fV", b, sizeof b);
+  pdVal(VB_S_FOOT_VOLT, 44, 210, 72, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);
+  vbRuntimeStr(b, sizeof b);
+  pdVal(VB_S_FOOT_FUEL, 164, 210, 72, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);
   // 2026-12-10 全页自检: 油耗取演示行程/油耗, 有效门控与真实口径一致
   // (演示行程 0→5km, 起步瞬间仍为 "--")。
   float avgV = g_vd.avgFuel;
@@ -245,10 +342,15 @@ static void vbFooterDynamic(uint8_t page) {
   pdVal(VB_S_FOOT_AVG, 284, 210, 28, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TR_DATUM);
 }
 
-static void vbTimeDynamic(bool right) {
+// 顶栏时间: Arc 原页左上/健康右上保持 fix19b 坐标底色 (冻结);
+// GPS 右上外部版 (x314 中线y12, EXT_BG)。
+static void vbTimeDynamic(uint8_t page) {
   char b[8];
   vbTimeStr(b, sizeof b);
-  if (right) pdVal(VB_S_TIME, 252, 8, 60, 18, b, TFT_WHITE, C_BG, PF_2, TR_DATUM);
+  if (page == PAGE_VB_GPS)
+    pdVal(VB_S_TIME, 252, 4, 62, 16, b, TFT_WHITE, EXT_BG, PF_2, TR_DATUM);
+  else if (page == PAGE_VB_HEALTH)
+    pdVal(VB_S_TIME, 252, 8, 60, 18, b, TFT_WHITE, C_BG, PF_2, TR_DATUM);
   else pdVal(VB_S_TIME, 8, 8, 64, 18, b, TFT_WHITE, C_BG, PF_2, TL_DATUM);
 }
 
@@ -271,10 +373,11 @@ static void vbArc2FooterStatic() {
   tft.drawLine(106, 208, 106, 239, VB_DIV);
   tft.drawLine(213, 208, 213, 239, VB_DIV);
   // fix10: 底栏三图标去掉 (用户令), 只留数值+标签, 数值栏内居中。
-  // 标签 CJK_12 在下 (y228..240), 栏内居中 (drawCjkSpr 无 datum, 手算 x)。
-  drawCjkSpr(53 - cjkStrWidth("电压", FONT_CJK_12) / 2, 228, "电压", FONT_CJK_12, TFT_WHITE);
-  drawCjkSpr(160 - cjkStrWidth("运行时间", FONT_CJK_12) / 2, 228, "运行时间", FONT_CJK_12, TFT_WHITE);
-  drawCjkSpr(266 - cjkStrWidth("平均油耗", FONT_CJK_12) / 2, 228, "平均油耗", FONT_CJK_12, TFT_WHITE);
+  // fix19: 标签上 (CJK_12 y210..222) 数值下 (PF_2 y223..239), 与全固件
+  // 其余底栏标签在上口径统一 (原值上标签下与他页相反)。
+  drawCjkSpr(53 - cjkStrWidth("电压", FONT_CJK_12) / 2, 210, "电压", FONT_CJK_12, C_DIM);
+  drawCjkSpr(160 - cjkStrWidth("运行时间", FONT_CJK_12) / 2, 210, "运行时间", FONT_CJK_12, C_DIM);
+  drawCjkSpr(266 - cjkStrWidth("平均油耗", FONT_CJK_12) / 2, 210, "平均油耗", FONT_CJK_12, C_DIM);
   s_arc2AvgStr[0] = 0;  // fix12: 静态重画后强制动态重画平均油耗
 }
 static void vbArc2FooterDynamic() {
@@ -282,10 +385,10 @@ static void vbArc2FooterDynamic() {
   char b[16];
   // 电压 (PF_2, 左栏: 图标 x10-26, 值槽 x30-76 居中 53)
   vbPidStr(P_VOLT, "%.1fV", b, sizeof b);
-  pdVal(VB_S_FOOT_VOLT, 3, 212, 100, 16, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
+  pdVal(VB_S_FOOT_VOLT, 3, 223, 100, 16, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
   // 运行时间 (PF_2, 中栏: 图标 x115-131, 值槽 x137-183 居中 160)
   vbRuntimeStr(b, sizeof b);
-  pdVal(VB_S_FOOT_FUEL, 110, 212, 100, 16, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
+  pdVal(VB_S_FOOT_FUEL, 110, 223, 100, 16, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);
   // 平均油耗 (PF_2 数值 + CJK_9 单位 "L/100km" 混排, 右栏: 图标 x216-232,
   // 值槽 x233-299 居中 266; 自带缓存, 变化时只重填值区)
   float avgV = g_vd.avgFuel;
@@ -301,7 +404,7 @@ static void vbArc2FooterDynamic() {
   if (avgOk) snprintf(b, sizeof b, "%.1f", (double)avgV);
   else snprintf(b, sizeof b, "--");
   if (strcmp(b, s_arc2AvgStr) != 0) {
-    tft.fillRect(216, 212, 100, 16, VB_FOOTBG);
+    tft.fillRect(216, 223, 100, 16, VB_FOOTBG);
     uint16_t col = avgOk ? TFT_WHITE : C_DIM;
     if (avgOk) {
       // 数值 PF_2 + 单位 CJK_9, 整组居中 266
@@ -311,11 +414,11 @@ static void vbArc2FooterDynamic() {
       int x0 = 266 - (vw + uw) / 2;
       tft.setTextColor(col, col);
       tft.setTextDatum(TL_DATUM);
-      tft.setCursor(x0, 212);
+      tft.setCursor(x0, 223);
       tft.print(b);
-      drawCjkSpr(x0 + vw, 212 + 16 - 9, "L/100km", FONT_CJK_9, C_DIM);
+      drawCjkSpr(x0 + vw, 223 + 16 - 9, "L/100km", FONT_CJK_9, C_DIM);
     } else {
-      pdText(266, 220, b, col, PF_2, MC_DATUM);
+      pdText(266, 231, b, col, PF_2, MC_DATUM);
     }
     strncpy(s_arc2AvgStr, b, sizeof s_arc2AvgStr - 1);
     s_arc2AvgStr[sizeof s_arc2AvgStr - 1] = 0;
@@ -372,11 +475,16 @@ static void vbIconBatt(int x, int y, uint16_t color) {
   tft.drawLine(x + 11, y + 11, x + 17, y + 11, VB_YELLOW);
 }
 
-// 警告三角 (DTC): 黄三角 + 黑 "!".
+// 警告三角 (DTC): fix19 改描边三角 (2px) + 黄 "!", 与其余线条图标统一
+// (原实心填充与其余线框风格不一)。
 static void vbIconWarn(int x, int y) {
   TFT_eSPI& tft = uiTft();
-  tft.fillTriangle(x + 10, y + 1, x + 20, y + 19, x, y + 19, VB_YELLOW);
-  pdText(x + 10, y + 11, "!", TFT_BLACK, PF_1, MC_DATUM);
+  for (int o = 0; o < 2; o++) {
+    tft.drawLine(x + 10, y + 1 + o, x + 20 - o, y + 19, VB_YELLOW);
+    tft.drawLine(x + 10, y + 1 + o, x + o, y + 19, VB_YELLOW);
+    tft.drawLine(x, y + 19 - o, x + 20, y + 19 - o, VB_YELLOW);
+  }
+  pdText(x + 10, y + 12, "!", VB_YELLOW, PF_1, MC_DATUM);
 }
 
 // 对勾圆圈 (ECU): 绿圈 + 对勾。
@@ -394,8 +502,8 @@ static void vbIconCheck(int x, int y) {
 static void vbIconSignal(int x, int y) {
   TFT_eSPI& tft = uiTft();
   const int hh[4] = {6, 10, 14, 18};
-  for (int i = 0; i < 4; i++)
-    tft.fillRect(x + i * 5, y + 20 - hh[i], 3, hh[i], VB_GREEN);
+  for (int i = 0; i < 4; i++)  // fix19: 实心条改描边框, 与线条图标统一
+    tft.drawRect(x + i * 5, y + 20 - hh[i], 4, hh[i], VB_GREEN);
 }
 
 // 汽车 (健康页标题): 简化侧面轮廓 + 两轮。
@@ -409,40 +517,6 @@ static void vbIconCar(int x, int y) {
   tft.drawCircle(x + 6, y + 14, 3, TFT_WHITE);
   tft.fillCircle(x + 18, y + 14, 3, TFT_BLACK);
   tft.drawCircle(x + 18, y + 14, 3, TFT_WHITE);
-}
-
-// 定位针 (大, GPS 标题, 青): 圆环 + 实心点 + 尖角 + 底椭圆。
-static void vbIconPinBig(int x, int y) {
-  TFT_eSPI& tft = uiTft();
-  tft.drawCircle(x + 11, y + 9, 7, VB_CYAN);
-  tft.drawCircle(x + 11, y + 9, 6, VB_CYAN);
-  tft.fillCircle(x + 11, y + 8, 2, VB_CYAN);
-  tft.fillTriangle(x + 5, y + 13, x + 17, y + 13, x + 11, y + 25, VB_CYAN);
-  tft.drawEllipse(x + 11, y + 26, 10, 2, VB_CYAN);
-}
-
-// 定位针 (小, GPS 经纬度行, 白)。
-static void vbIconPin(int x, int y) {
-  TFT_eSPI& tft = uiTft();
-  tft.drawCircle(x + 9, y + 7, 6, TFT_WHITE);
-  tft.fillCircle(x + 9, y + 7, 2, TFT_WHITE);
-  tft.fillTriangle(x + 4, y + 11, x + 14, y + 11, x + 9, y + 21, TFT_WHITE);
-}
-
-// 导航箭头 (GPS 海拔行, 白): 纸飞机五边形 (三三角填充)。
-static void vbIconNav(int x, int y) {
-  TFT_eSPI& tft = uiTft();
-  tft.fillTriangle(x + 2, y + 14, x + 18, y + 2, x + 16, y + 12, TFT_WHITE);
-  tft.fillTriangle(x + 2, y + 14, x + 16, y + 12, x + 12, y + 18, TFT_WHITE);
-  tft.fillTriangle(x + 2, y + 14, x + 12, y + 18, x + 10, y + 12, TFT_WHITE);
-}
-
-// 卫星 (GPS 卫星行, 白): 本体椭圆 + 天线 + 太阳能板。
-static void vbIconSat(int x, int y) {
-  TFT_eSPI& tft = uiTft();
-  tft.drawEllipse(x + 9, y + 15, 5, 5, TFT_WHITE);
-  tft.drawLine(x + 9, y + 10, x + 16, y + 3, TFT_WHITE);
-  tft.drawRect(x + 14, y + 1, 6, 6, TFT_WHITE);
 }
 
 // ============================================================
@@ -977,15 +1051,18 @@ static void vbArc2Static() {
   drawCjkSprGray4(292, 8, "°C", uiGray4Font16(), TFT_WHITE);
   // --- RPM 数字框 (静态: 暗灰框 + "RPM" 标签; 数字动态, 框里不再写第二个 RPM) ---
   tft.drawRect(190, 118, 58, 42, VB_RGB(96, 96, 96));
-  pdText(219, 124, "RPM", TFT_WHITE, PF_1, MC_DATUM);
+  pdText(219, 123, "RPM", C_DIM, PF_1, MC_DATUM);
   // --- 中央 "km/h" 标签 (静态), 车速动态 ---
-  pdText(148, 155, "km/h", TFT_WHITE, PF_2, MC_DATUM);
+  // fix19: km/h 上移至 y150 (墨区约 142..158), 与下方档位标签 (y168 起)
+  // 脱开不再压字裁切; 车速 PF_6 墨底约 y140, 不碰。
+  pdText(148, 150, "km/h", TFT_WHITE, PF_2, MC_DATUM);
   // --- 左下水温: "COOLANT" 标签 + 蓝->青静态渐变条 + "°C" ---
   // 渐变条 x22-79、y186-196 (原图实测为蓝->青/蓝绿静态渐变, 非蓝->红):
   // x22 (90,130,218) -> x79 (55,172,181), 逐列插值。
   s_arc2CoolPx = -1;  // 动态填充在 vbArc2CoolBar (fix10 联动)
   vbArc2CoolBar();
-  pdText(22, 175, "COOLANT", VB_RGB(120, 140, 180), PF_1, TL_DATUM);
+  // fix19: COOLANT 英文改中文"水温" (CJK_12, 与全页中文统一), 同左缘同色。
+  drawCjkSpr(22, 172, "水温", FONT_CJK_12, VB_RGB(120, 140, 180));
   drawCjkSpr(104, 186, "°C", FONT_CJK_12, TFT_WHITE);
   // --- 右下油门踏板: 标签 (数值动态, 含 "%", 不再单独画 "%") ---
   drawCjkSpr(232, 176, "油门踏板", FONT_CJK_12, TFT_WHITE);
@@ -993,7 +1070,7 @@ static void vbArc2Static() {
   // 标签 CJK_12 居中 x160 (y166-178, km/h 下方); 字母动态 PF_4 居中
   // (160,193), 值框 (140,180,40,26) 底缘 y206 在底栏线 y207 之上,
   // 左不碰水温 °C (止 x116)、右不碰踏板标签 (起 x232)。---
-  drawCjkSpr(160 - cjkStrWidth("档位", FONT_CJK_12) / 2, 166, "档位",
+  drawCjkSpr(160 - cjkStrWidth("档位", FONT_CJK_12) / 2, 168, "档位",
              FONT_CJK_12, TFT_WHITE);
   s_arc2FillK = -1;
 }
@@ -1014,10 +1091,11 @@ static void vbArc2Dynamic() {
   vbArc2CoolBar();
   // --- 中央大车速 (km/h, 原图中心 (148,131); fix13 按速度变色, 同 Arc 页分档) ---
   vbPidStr(P_SPEED, "%.0f", b, sizeof b);
-  pdVal(VB_S_ARC2_SPD, 110, 107, 76, 48, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);
-  // --- RPM 数字框 (琥珀色 PF_2 数字, 原图框内) ---
+  pdVal(VB_S_ARC2_SPD, 110, 107, 76, 38, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);  // fix19 框高48->38, 不再擦掉下方 km/h (原裁切根因)
+  // --- RPM 数字框 (琥珀色数字, 原图框内; fix19 PF_2 放大 PF_4,
+  // 值框 y131..157 在框 118..160 内) ---
   vbPidStr(P_RPM, "%.0f", b, sizeof b);
-  pdVal(VB_S_ARC2_RPM, 191, 135, 56, 16, b, VB_AMBER, C_BG, PF_2, MC_DATUM);
+  pdVal(VB_S_ARC2_RPM, 191, 131, 56, 26, b, VB_AMBER, C_BG, PF_4, MC_DATUM);  // PF_FS18 四位溢出框, PF_4 放大一档且合框
   // --- 左下水温: 值 (渐变条为静态, 不随水温变) ---
   vbPidStr(P_COOLANT, "%.0f", b, sizeof b);
   pdVal(VB_S_ARC2_COOL, 84, 184, 20, 18, b, TFT_WHITE, C_BG, PF_2, TL_DATUM);
@@ -1110,6 +1188,7 @@ static void vbHealthStatic() {
     tft.fillRoundRect(x, y, 100, 48, 7, VB_CARD);
     tft.drawRoundRect(x, y, 100, 48, 7, VB_CARD_EDGE);
     c.icon(x + 8, y + 7, c.iconColor);
+    c.icon(x + 9, y + 7, c.iconColor);  // fix19: 错 1px 双画统一 2px 线宽
     drawCjkSpr(x + 34, y + 6, c.label, FONT_CJK_12, TFT_WHITE);
     // 单位静态贴右缘; 数值 pdVal 右对齐到单位左侧 (单位宽动态量, 见下)。
     // 2026-12-07: PF_1 (font1) 按字节画 UTF-8, "°" (0xC2 0xB0) 会画出两格
@@ -1118,7 +1197,7 @@ static void vbHealthStatic() {
       drawCjkSpr(x + 100 - 6 - uw12, y + 24, c.unit, FONT_CJK_12, TFT_WHITE); }
   }
   // 第 3 行状态卡: 图标 + 标签 (值动态, 缓存绘制)。
-  const char* labels[3] = {"DTC故障码", "ECU状态", "通信状态"};
+  const char* labels[3] = {"DTC故障码", "MIL故障灯", "通信状态"};  // fix19: ECU状态改 MIL 故障灯 (与有存码并排不误读)
   for (int i = 0; i < 3; i++) {
     int x = xs[i], y = ys[2];
     tft.fillRoundRect(x, y, 100, 48, 7, VB_CARD);
@@ -1168,12 +1247,11 @@ static void vbHealthDynamic() {
   } else {
     vbHealthStatusText(0, xs[0], y3, "未知", C_AMBER);
   }
-  // ECU 状态 (定义, 待实车复核): !linked->"离线"; linked 且 Mode 03
-  // 成功应答过 -> "正常"; linked 但 Mode 03 从未成功 -> "未知"。
-  // 不只凭连接状态写"正常"。
-  if (!g_vd.linked) vbHealthStatusText(1, xs[1], y3, "离线", TFT_RED);
-  else if (g_vd.dtcReadOk) vbHealthStatusText(1, xs[1], y3, "正常", TFT_WHITE);
-  else vbHealthStatusText(1, xs[1], y3, "未知", C_AMBER);
+  // MIL 故障灯 (fix19): 只按 PID 0x01 bit7 (obdMilOn); P_MIL 无效显"未知",
+  // 不凭连接状态猜未亮。有存码但 MIL 未亮时与左卡"有存码"并排语义自洽。
+  if (!obdPidValid(P_MIL)) vbHealthStatusText(1, xs[1], y3, "未知", C_AMBER);
+  else if (obdMilOn()) vbHealthStatusText(1, xs[1], y3, "亮起", TFT_RED);
+  else vbHealthStatusText(1, xs[1], y3, "未亮", TFT_WHITE);
   // 通信状态: linked = 最近 2 秒内收到响应, 超时 -> "离线"。
   if (g_vd.linked) vbHealthStatusText(2, xs[2], y3, "正常", TFT_WHITE);
   else vbHealthStatusText(2, xs[2], y3, "离线", TFT_RED);
@@ -1185,29 +1263,28 @@ static void vbHealthDynamic() {
 // 底部定位行; 顶栏分隔线 y=40。
 // fix15: 底部右侧显 GSV 最强 SNR (真实解析, 无信号显 --), 不虚构信号格。
 // ============================================================
-// 罗盘箭头缓存 (-1=未画): 航向变化 >=3° 或有效性翻转时才重画箭头。
+// fix20 GPS 页 (外部包 page07): 左罗盘 (圆心68,94 r60, 北/东/南/西 + 航向
+// 针 + 方位文字), 右 GPS车速/海拔/纬度/经度, 下定位状态卡 (定位/卫星用见/
+// 信号强度+信号格), 底栏本趟里程/本趟时间/平均油耗 (vbFooter* GPS 分支)。
+// 无定位: 车速/海拔/经纬度 "--", 方位 "--" 不画针; 航向低速门控:
+// GPS 车速 <5km/h 时方位显 "--" 不画针 (静止航向无意义, 不保留旧值冒充)。
 static float s_gpsLastCourse = -1.0f;
 static bool s_gpsLastCourseValid = false;
-
-// GPS 经纬度/定位状态手动缓存 (变了才擦该行重画)。
-static char s_gLatTxt[24], s_gLonTxt[24], s_gFixTxt[16];
+static char s_gLatTxt[24], s_gLonTxt[24], s_gFixTxt[16], s_gHeadTxt[20];
 static uint16_t s_gFixColor = 0;
 static bool s_gpsTxtInit = false;
+static int s_gpsSnrCache = -2;  // -2=未画, -1=无数据, >=0=SNR 值
+static char s_gpsSatsTxt[16] = "";
 
 static void vbGpsLatLonText(const char* lat, const char* lon) {
   TFT_eSPI& tft = uiTft();
   if (s_gpsTxtInit && strcmp(lat, s_gLatTxt) == 0 && strcmp(lon, s_gLonTxt) == 0)
     return;
-  // 2026-12-07 残线修复: 擦除高 14 会盖到 y=176 的行分隔线 (fillRect 半开区间
-  // [y, y+h), 163+14=177 含 176 行), 把分隔线 x=200..313 段擦掉, 只剩 x=314..319
-  // 的 6px 短线残留在经纬度行右侧。12px 字墨水只占 y..y+11, 擦除高 13
-  // (y..y+12) 已够, 分隔线不再被碰。
-  tft.fillRect(200, 146, 114, 13, C_BG);
-  tft.fillRect(200, 163, 114, 13, C_BG);
-  int w1 = cjkStrWidth(lat, FONT_CJK_12);
-  drawCjkSpr(314 - w1, 146, lat, FONT_CJK_12, TFT_WHITE);
-  int w2 = cjkStrWidth(lon, FONT_CJK_12);
-  drawCjkSpr(314 - w2, 163, lon, FONT_CJK_12, TFT_WHITE);
+  tft.fillRect(196, 110, 118, 18, EXT_BG);
+  tft.fillRect(196, 134, 118, 18, EXT_BG);
+  uint16_t col = g_vd.gpsFix ? TFT_WHITE : EXT_DIM;
+  drawCjkSpr(314 - cjkStrWidth(lat, FONT_CJK_16), 112, lat, FONT_CJK_16, col);
+  drawCjkSpr(314 - cjkStrWidth(lon, FONT_CJK_16), 136, lon, FONT_CJK_16, col);
   strncpy(s_gLatTxt, lat, sizeof s_gLatTxt - 1); s_gLatTxt[sizeof s_gLatTxt - 1] = 0;
   strncpy(s_gLonTxt, lon, sizeof s_gLonTxt - 1); s_gLonTxt[sizeof s_gLonTxt - 1] = 0;
   s_gpsTxtInit = true;
@@ -1216,152 +1293,154 @@ static void vbGpsLatLonText(const char* lat, const char* lon) {
 static void vbGpsFixText(const char* txt, uint16_t color) {
   TFT_eSPI& tft = uiTft();
   if (s_gpsTxtInit && strcmp(txt, s_gFixTxt) == 0 && color == s_gFixColor) return;
-  // 50 号第二阶段 step 1：定位状态值改灰度 16px，同坐标；擦除矩形 (182,182,80,18)
-  // 先填 C_BG 再画（灰度混色读底色，恢复在先，48 号 §4 已证实须恢复后绘制）。
-  tft.fillRect(182, 182, 80, 18, C_BG);
-  drawCjkSprGray4(182, 182, txt, uiGray4Font16(), color);
+  tft.fillRect(12, 180, 96, 20, EXT_CARD);
+  drawCjkSprGray4(14, 182, txt, uiGray4Font16(), color);
   strncpy(s_gFixTxt, txt, sizeof s_gFixTxt - 1); s_gFixTxt[sizeof s_gFixTxt - 1] = 0;
   s_gFixColor = color;
   s_gpsTxtInit = true;
 }
 
-// 罗盘箭头: 效果图四点风筝形 [(0,-30),(13,16),(0,7),(-13,16)] 按航向旋转。
-// 航向 0=北, 顺时针 (屏坐标 y 向下, 旋转矩阵与之一致)。
+// 罗盘针: 前半红三角 (尖 r36) + 后半灰三角 (尖 r30), 按航向旋转 (0=北顺时针)。
 static void vbCompassArrow(float courseDeg) {
   TFT_eSPI& tft = uiTft();
-  const float px[4] = {0, 13, 0, -13};
-  const float py[4] = {-30, 16, 7, 16};
   float th = courseDeg * (float)M_PI / 180.0f;
-  float c = cosf(th), s = sinf(th);
-  int x[4], y[4];
-  for (int i = 0; i < 4; i++) {
-    x[i] = 62 + (int)(px[i] * c - py[i] * s);
-    y[i] = 106 + (int)(px[i] * s + py[i] * c);
-  }
-  tft.fillTriangle(x[0], y[0], x[1], y[1], x[2], y[2], VB_RED);
-  tft.fillTriangle(x[0], y[0], x[2], y[2], x[3], y[3], VB_RED);
+  float sx = sinf(th), cy = -cosf(th);   // 前向单位向量
+  float px = cosf(th), py = sinf(th);    // 垂直单位向量
+  int tipX = 68 + (int)(36 * sx), tipY = 94 + (int)(36 * cy);
+  int tailX = 68 - (int)(30 * sx), tailY = 94 - (int)(30 * cy);
+  int lX = 68 + (int)(7 * px), lY = 94 + (int)(7 * py);
+  int rX = 68 - (int)(7 * px), rY = 94 - (int)(7 * py);
+  tft.fillTriangle(tipX, tipY, lX, lY, rX, rY, EXT_RED);
+  tft.fillTriangle(tailX, tailY, lX, lY, rX, rY, EXT_DIM);
 }
 
 static void vbGpsStatic() {
   TFT_eSPI& tft = uiTft();
-  vbIconPinBig(8, 6);
-  // 50 号第二阶段 step 1：标题改灰度 16px，同坐标 (36,8)；静态只在入页 force 时画，
-  // 此前已 fillScreen(C_BG)，背景干净，灰度混色读底色无二次混合。
-  drawCjkSprGray4(36, 8, "GPS信息", uiGray4Font16(), TFT_WHITE);
-  tft.drawLine(0, 40, 320, 40, VB_DIV);
-  // 罗盘: 白圈 (2px) + 8 刻度 + N/E/S/W。
-  tft.drawCircle(62, 106, 50, TFT_WHITE);
-  tft.drawCircle(62, 106, 49, TFT_WHITE);
-  for (int k = 0; k < 8; k++) {
-    float a = k * 45.0f * (float)M_PI / 180.0f;
-    int x1 = 62 + (int)(48 * cosf(a)), y1 = 106 + (int)(48 * sinf(a));
-    int x2 = 62 + (int)(41 * cosf(a)), y2 = 106 + (int)(41 * sinf(a));
-    tft.drawLine(x1, y1, x2, y2, TFT_WHITE);
-  }
-  pdText(62, 71, "N", TFT_WHITE, PF_2, MC_DATUM);
-  pdText(62, 143, "S", TFT_WHITE, PF_2, MC_DATUM);
-  pdText(23, 106, "W", TFT_WHITE, PF_2, MC_DATUM);
-  pdText(101, 106, "E", TFT_WHITE, PF_2, MC_DATUM);
-  // 右侧四行图标 + 标签 + 行分隔线。
-  // 50 号第二阶段 step 1：四行标签改灰度 16px，同坐标；静态入页全量，背景干净。
-  vbIconGauge(128, 52, TFT_WHITE);
-  drawCjkSprGray4(154, 53, "速度", uiGray4Font16(), TFT_WHITE);
-  vbIconNav(128, 84);
-  drawCjkSprGray4(154, 85, "海拔", uiGray4Font16(), TFT_WHITE);
-  vbIconSat(128, 116);
-  drawCjkSprGray4(154, 117, "卫星数", uiGray4Font16(), TFT_WHITE);
-  vbIconPin(128, 148);
-  drawCjkSprGray4(154, 149, "经纬度", uiGray4Font16(), TFT_WHITE);
-  // 值单位静态贴右缘 (数值 pdVal 右对齐到单位左侧)。
-  // 2026-12-07: PF_1 8px 改 CJK 12px ("km/h" 宽同为 24px, "m" 同为 6px, 几何不动)。
-  { int uwKmh = cjkStrWidth("km/h", FONT_CJK_12);
-    drawCjkSpr(314 - uwKmh, 58, "km/h", FONT_CJK_12, TFT_WHITE); }
-  { int uwM = cjkStrWidth("m", FONT_CJK_12);
-    drawCjkSpr(314 - uwM, 90, "m", FONT_CJK_12, TFT_WHITE); }
-  for (int y = 80; y <= 144; y += 32)
-    tft.drawLine(128, y, 316, y, VB_ROW_LINE);
-  tft.drawLine(0, 176, 320, 176, VB_ROW_LINE);
-  // 底部定位行: 标签静态, 状态动态。
-  // 50 号第二阶段 step 1：定位状态标签改灰度 16px，同坐标 (104,182)。
-  drawCjkSprGray4(104, 182, "定位状态：", uiGray4Font16(), TFT_WHITE);
-  // fix15: 右侧加信号强弱 (GSV 最强 SNR, 真实数据): 标签 "信号" x266,
-  // 值动态 PF_2 x292 (两位数止 x~310); 定位状态值止 x262, 不重叠。
-  drawCjkSpr(266, 184, "信号", FONT_CJK_12, C_DIM);
+  extTitleBar("GPS定位");
+  // 罗盘圈 + 方位字
+  tft.drawCircle(68, 94, 60, EXT_LINE);
+  tft.drawCircle(68, 94, 59, EXT_LINE);
+  extLabelC(68, 39, "北", EXT_LABEL);
+  extLabelC(117, 88, "东", EXT_LABEL);
+  extLabelC(68, 137, "南", EXT_LABEL);
+  extLabelC(19, 88, "西", EXT_LABEL);
+  // 右侧标签 + 分隔线 + 单位
+  drawCjkSpr(142, 26, "GPS车速", FONT_CJK_12, EXT_LABEL);
+  drawCjkSpr(202, 66, "km/h", FONT_CJK_12, EXT_LABEL);
+  tft.drawLine(140, 84, 314, 84, EXT_LINE);
+  drawCjkSpr(142, 90, "海拔", FONT_CJK_12, EXT_LABEL);
+  drawCjkSpr(299, 91, "m", FONT_CJK_12, EXT_LABEL);
+  tft.drawLine(140, 108, 314, 108, EXT_LINE);
+  drawCjkSpr(142, 114, "纬度", FONT_CJK_12, EXT_LABEL);
+  tft.drawLine(140, 132, 314, 132, EXT_LINE);
+  drawCjkSpr(142, 138, "经度", FONT_CJK_12, EXT_LABEL);
+  // 定位状态卡
+  tft.fillRoundRect(4, 162, 312, 40, 6, EXT_CARD);
+  drawCjkSpr(14, 168, "定位状态", FONT_CJK_12, EXT_LABEL);
+  drawCjkSpr(116, 168, "卫星 用/见", FONT_CJK_12, EXT_LABEL);
+  drawCjkSpr(216, 168, "信号强度", FONT_CJK_12, EXT_LABEL);
   s_gpsLastCourse = -1.0f;
   s_gpsLastCourseValid = false;
   s_gpsTxtInit = false;
-  s_gLatTxt[0] = 0; s_gLonTxt[0] = 0; s_gFixTxt[0] = 0;
+  s_gLatTxt[0] = 0; s_gLonTxt[0] = 0; s_gFixTxt[0] = 0; s_gHeadTxt[0] = 0;
+  s_gpsSnrCache = -2;
+  s_gpsSatsTxt[0] = 0;
 }
 
 static void vbGpsDynamic() {
   TFT_eSPI& tft = uiTft();
   char b[32];
-  // 罗盘箭头: 只在航向有效时画; 变化 >=3° 或有效性翻转才擦除重画
-  // (擦除圈 r=34, 不碰刻度/字母)。
-  bool cv = g_vd.gpsFix && g_vd.gpsCourseValid;
+  bool fresh = (uint32_t)(millis() - g_vd.gpsLastMs) <= 5000;
+  // 航向门控: 有定位 + 航向有效 + GPS 车速 >=5km/h 才画针/方位
+  bool cv = g_vd.gpsFix && g_vd.gpsCourseValid && g_vd.gpsSpeed >= 5.0f;
   float cc = cv ? g_vd.gpsCourse : 0;
   bool changed = (cv != s_gpsLastCourseValid) ||
                  (cv && fabsf(cc - s_gpsLastCourse) >= 3.0f);
   if (changed) {
-    tft.fillCircle(62, 106, 34, C_BG);
+    tft.fillCircle(68, 94, 40, EXT_BG);
     if (cv) vbCompassArrow(cc);
     s_gpsLastCourse = cc;
     s_gpsLastCourseValid = cv;
   }
-  // 速度/海拔/卫星数: 一律以 gpsFix 门控, 无定位显示 "--"。
-  // 2026-12-10 全页自检: 车速取演示值 (s_demo.gpsSpeed 与 s_demo.speed 自检时恒等,
-  // 故取只读出口的速度输出); 海拔/经纬度/航向仍以 gpsFix 门控, 绝不编造坐标。
+  // 方位文字 (罗盘内下方): 八方位 + 度数; 门控不满足显 "--"
+  if (cv) {
+    static const char* kDir[8] = {"北", "东北", "东", "东南",
+                                  "南", "西南", "西", "西北"};
+    int idx = (int)((cc + 22.5f) / 45.0f) % 8;
+    snprintf(b, sizeof b, "%s %.0f°", kDir[idx], (double)cc);
+  } else snprintf(b, sizeof b, "--");
+  if (strcmp(b, s_gHeadTxt) != 0) {
+    tft.fillRect(28, 106, 80, 20, EXT_BG);
+    drawCjkSpr(68 - cjkStrWidth(b, FONT_CJK_16) / 2, 108, b, FONT_CJK_16,
+               cv ? TFT_WHITE : EXT_DIM);
+    strncpy(s_gHeadTxt, b, sizeof s_gHeadTxt - 1);
+    s_gHeadTxt[sizeof s_gHeadTxt - 1] = 0;
+  }
+  // GPS 车速 (PF_6, 变色分档同车速规则; 自检取演示车速, 海拔/经纬不编造)
+  bool spdOk = false;
+  float spdV = 0;
   if (g_selfTest) {
     float dSpeed = 0;
     if (uiSelfTestDemo(NULL, &dSpeed, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                       NULL, NULL, NULL, NULL))
-      snprintf(b, sizeof b, "%.0f", (double)dSpeed);
-    else snprintf(b, sizeof b, "--");
-  } else if (g_vd.gpsFix) snprintf(b, sizeof b, "%.0f", (double)g_vd.gpsSpeed);
+                       NULL, NULL, NULL, NULL)) { spdV = dSpeed; spdOk = true; }
+  } else if (g_vd.gpsFix) { spdV = g_vd.gpsSpeed; spdOk = true; }
+  if (spdOk) snprintf(b, sizeof b, "%.0f", (double)spdV);
   else snprintf(b, sizeof b, "--");
-  int uw = cjkStrWidth("km/h", FONT_CJK_12);  // 2026-12-07: 与静态单位同口径 (CJK 12px)
-  int rx = 314 - uw - 4;
-  pdVal(VB_S_G_SPD, rx - 90, 52, 90, 26, b, TFT_WHITE, C_BG, PF_4, MR_DATUM);
+  uint16_t spdCol = EXT_DIM;
+  if (spdOk) {
+    int s = (int)(spdV + 0.5f);
+    spdCol = s <= 50 ? TFT_WHITE : s <= 80 ? EXT_GREEN
+             : s <= 110 ? EXT_ORANGE : EXT_RED;
+  }
+  pdVal(VB_S_G_SPD, 140, 48, 60, 34, b, spdCol, EXT_BG, PF_6, ML_DATUM);
+  // 海拔
   if (g_vd.gpsFix) snprintf(b, sizeof b, "%.1f", (double)g_vd.gpsAlt);
   else snprintf(b, sizeof b, "--");
-  uw = cjkStrWidth("m", FONT_CJK_12);  // 2026-12-07: 与静态单位同口径 (CJK 12px)
-  rx = 314 - uw - 4;
-  pdVal(VB_S_G_ALT, rx - 90, 84, 90, 26, b, TFT_WHITE, C_BG, PF_4, MR_DATUM);
-  // 卫星数: 有定位显用星数; 无定位但数据在流 (5 秒内收到过有效句) 显
-  // "用星数/可见数" (GPS-FIX 2026-12-08: 室内无定位时 GGA 用星数恒 0、
-  // 但 GSV 可见数是模块在工作的证据, 只显 "--" 等于把数据全丢掉)。
-  // 无数据才显 "--"。格式如 "0/3" (未定位)、"9/12" (已定位)。
-  if (g_vd.gpsFix) snprintf(b, sizeof b, "%u", g_vd.gpsSats);
-  else if ((uint32_t)(millis() - g_vd.gpsLastMs) <= 5000)
-    snprintf(b, sizeof b, "%u/%u", g_vd.gpsSats, g_vd.gpsSatsInView);
-  else snprintf(b, sizeof b, "--");
-  pdVal(VB_S_G_SATS, 224, 116, 90, 26, b, TFT_WHITE, C_BG, PF_4, MR_DATUM);
-  // 经纬度: 定位有效才显示 (丢星清旧值); 半球按符号取, 4 位小数。
+  pdVal(VB_S_G_ALT, 200, 87, 96, 18, b, g_vd.gpsFix ? TFT_WHITE : EXT_DIM,
+        EXT_BG, PF_2, MR_DATUM);
+  // 经纬度
   char lat[24], lon[24];
   if (g_vd.gpsFix) {
-    snprintf(lat, sizeof lat, "%s %.4f°", g_vd.gpsLat >= 0 ? "北" : "南",
+    snprintf(lat, sizeof lat, "%s%.4f°", g_vd.gpsLat >= 0 ? "北" : "南",
              fabs(g_vd.gpsLat));
-    snprintf(lon, sizeof lon, "%s %.4f°", g_vd.gpsLon >= 0 ? "东" : "西",
+    snprintf(lon, sizeof lon, "%s%.4f°", g_vd.gpsLon >= 0 ? "东" : "西",
              fabs(g_vd.gpsLon));
   } else {
     snprintf(lat, sizeof lat, "--");
     snprintf(lon, sizeof lon, "--");
   }
   vbGpsLatLonText(lat, lon);
-  // 定位状态。
-  if (g_vd.gpsFix) vbGpsFixText("定位正常", VB_GREEN);
-  else vbGpsFixText("未定位", C_AMBER);
-  // fix15: 最强 SNR (dB-Hz): >=35 绿 / 25-34 琥珀 / 1-24 红 (弱);
-  // 无 SNR 数据或 5 秒无 NMEA 显 "--" 灰, 不编造信号格。
-  uint16_t snrCol = C_DIM;
-  if (g_vd.gpsSnrMax > 0 && (uint32_t)(millis() - g_vd.gpsLastMs) <= 5000) {
-    snprintf(b, sizeof b, "%u", g_vd.gpsSnrMax);
-    snrCol = g_vd.gpsSnrMax >= 35 ? VB_GREEN
-             : g_vd.gpsSnrMax >= 25 ? C_AMBER : VB_RED;
-  } else {
-    snprintf(b, sizeof b, "--");
+  // 定位状态 + 卫星用/见 (数据新鲜才显数字, 否则 "--")
+  if (g_vd.gpsFix) vbGpsFixText("定位正常", EXT_GREEN);
+  else vbGpsFixText("未定位", EXT_AMBER);
+  if (fresh) snprintf(b, sizeof b, "%u/%u", g_vd.gpsSats, g_vd.gpsSatsInView);
+  else snprintf(b, sizeof b, "--");
+  if (strcmp(b, s_gpsSatsTxt) != 0) {
+    tft.fillRect(114, 180, 70, 20, EXT_CARD);
+    pdText(116, 190, b, fresh ? TFT_WHITE : EXT_DIM, PF_2, ML_DATUM);
+    strncpy(s_gpsSatsTxt, b, sizeof s_gpsSatsTxt - 1);
+    s_gpsSatsTxt[sizeof s_gpsSatsTxt - 1] = 0;
   }
-  pdVal(VB_S_G_SNR, 290, 182, 24, 16, b, snrCol, C_BG, PF_2, TL_DATUM);
+  // 信号强度: GSV 最强 SNR 数值 + 5 格信号条 (真实 SNR 分档, 无数据全暗)
+  int snr = (g_vd.gpsSnrMax > 0 && fresh) ? g_vd.gpsSnrMax : -1;
+  if (snr != s_gpsSnrCache) {
+    s_gpsSnrCache = snr;
+    tft.fillRect(214, 180, 34, 20, EXT_CARD);
+    uint16_t col = EXT_DIM;
+    if (snr >= 0) {
+      snprintf(b, sizeof b, "%d", snr);
+      col = snr >= 35 ? EXT_GREEN : snr >= 25 ? EXT_AMBER : EXT_RED;
+    } else snprintf(b, sizeof b, "--");
+    pdText(216, 190, b, col, PF_2, ML_DATUM);
+    int lit = snr < 0 ? 0 : snr < 20 ? 1 : snr < 25 ? 2 : snr < 30 ? 3
+              : snr < 40 ? 4 : 5;
+    const int hh[5] = {4, 8, 12, 16, 20};
+    for (int i = 0; i < 5; i++) {
+      tft.fillRect(250 + i * 10, 178, 7, 20, EXT_CARD);
+      tft.fillRect(250 + i * 10, 198 - hh[i], 7, hh[i],
+                   i < lit ? col : EXT_LINE);
+    }
+  }
 }
 
 // ============================================================
@@ -1555,5 +1634,5 @@ void vbDraw(uint8_t page, bool force) {
   else if (page != PAGE_TACH) vbFooterDynamic(page);
   // 弧形新页/转速页自画顶栏, 不走共用小字号顶栏时间。
   if (page != PAGE_VB_ARC2 && page != PAGE_TACH)
-    vbTimeDynamic(page == PAGE_VB_HEALTH || page == PAGE_VB_GPS);
+    vbTimeDynamic(page);
 }

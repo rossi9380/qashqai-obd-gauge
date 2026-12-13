@@ -242,9 +242,9 @@ int main(int argc, char** argv) {
   CHECK(contains(vbCpp, "VB_BAND_FILL);"), "arc static dark rail still present");
   // v3 数字: Arc 水温/油门踏板 PF_4 (中等字号, 约车速 PF_6 一半)。
   CHECK(contains(vbCpp, "pdVal(VB_S_ARC_COOL, 110, 160, 46, 26, b, TFT_WHITE, C_BG, PF_4, TL_DATUM)"),
-        "arc coolant number PF_4 (fix9 去图标左移)");
+        "arc coolant number PF_4 (fix19b Arc原页不改, 回fix18d)");
   CHECK(contains(vbCpp, "pdVal(VB_S_ARC_PEDAL, 214, 164, 60, 30, b, TFT_WHITE, C_BG, PF_FS18, TL_DATUM)"),
-        "arc pedal number PF_FS18 (fix9 小一档, 去图标左移)");
+        "arc pedal number PF_FS18 no % (fix19b Arc原页不改)");
 
   // ---- 11. v3/v4 几何 ----
   // Arc 填充半宽 15 = 带半宽 15 (填满); 带线间距 365.4/120 ≈ 3.05px,

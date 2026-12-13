@@ -96,16 +96,16 @@ Button gestures (physical 12mm button):
 
 | Page | Name | Contents |
 |---|---|---|
-| 0 | King | Main gauge: big round tachometer (0–8000, red zone from 6k), info column on the left, center character changes expression with RPM |
+| 0 | King | Main gauge: pure-black background, long-strip info column on the left (speed/RPM/coolant/voltage/load/fuel/timing/runtime), big round tachometer on the right (0–8000, red zone from 6k), center character changes expression with RPM |
 | 1 | Moto | Motorcycle-style gauge: RPM sweep arc + history curve (kept as-is) |
 | 2 | Arc | Arc RPM band + data tiles (throttle pedal, etc.) |
 | 3 | Arc II | Thick amber arc, clock + cabin temperature on top, RPM box beside speed, big voltage/run-time/avg-consumption bottom bar |
 | 4 | Tach | Large avatar with four expressions following RPM + big RPM/speed |
 | 5 | Health | Health status cards (old fuel slot now shows run time; unsupported slots show `--`) |
 | 6 | GPS | GPS speed, satellite count, lat/lon/altitude; `--` or last-fix time without a fix |
-| 7 | GT3 | GT racing style: gradient RPM arc, big center speed, 6 data cells |
+| 7 | GT3 | GT racing style: 20 circular RPM dots on top (green→yellow→orange→red), twin bracket arcs tracking RPM, big center speed, 6 data cells |
 | 8 | Retro | Retro-style dial |
-| 9 | Simple | 2×3 data grid at a glance |
+| 9 | Simple | Six big cells: speed/RPM/coolant/voltage/load/intake temp, speed color-banded |
 | 10 | XiaoZhi | Voice assistant page (Section 5) |
 | 11 | Diag | System status & diagnostics (incl. 0x41F gear, 0x454 raw frame, MIL row) |
 
@@ -230,7 +230,7 @@ Connect via USB-C, 115200 baud; send `HELP` for the full list. Common ones:
 
 Known issues (verified vs unverified, kept separate):
 
-- **This version still needs on-car verification**: bench build + all host tests pass, but this build (two new pages + Health change) has not completed a road test. The previous version was verified at idle on the real car (OBD readings, CAN listening, gear 0x41F and door 0x454 decoding, turn-signal display).
+- **This version still needs on-car verification**: the redesign (King long-strip pure black, GT3 circular-dot RPM bar, new Simple/GPS layouts) is flashed with read-back verified and bench SHOT frames checked, but has not completed a road test. The previous version was verified at idle on the real car (OBD readings, CAN listening, gear 0x41F and door 0x454 decoding, turn-signal display).
 - **GPS fix**: module and NMEA work, but the antenna must move outside the case, ceramic side horizontal to the sky, several minutes in the open. Inside the case/car it may never fix.
 - **Occasional reboot after power-on**: may restart once or a few times in the first seconds, then run stably. Known, not yet fixed; let it settle — the board is not broken.
 - **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky (Diag page shows USB counters); does not affect in-car use. Reopen the port or reset and retry.

@@ -205,10 +205,10 @@ int main(int argc, char** argv) {
   // Arc2 几何: 圆心 (160,174) 外 R151 内 R126 (带厚 25px, fix3 按原图 v21 实测约 25-27px;
   // fix2 的 R146/R131 仅 15px, 实屏像细线框), 扫角 ±77° (约 154°, 以效果图为准, 非 250°)
   CHECK(contains(vbCpp, "ARC2_CX = 160, ARC2_CY = 187") && contains(vbCpp, "ARC2_R_OUT = 167"),
-        "§3 fix10 Arc2 弧带 fix4 几何 (圆心160,187 R167/146)");
+        "§3 fix20b Arc2 回退 fix19b 弧带几何 (圆心160,187 R167/146)");
   CHECK(contains(vbCpp, "vbArc2RpmBar") && contains(vbCpp, "arc2DrawWedge") &&
-        !contains(vbCpp, "arc2Endpoint"),
-        "§3 fix10 Arc2 弧带 fix4 楔形渐变 (B+C 已撤销)");
+        !contains(vbCpp, "kArc2SegA0"),
+        "§3 fix20b Arc2 回退 fix19b 楔形渐变 (外部版16段已撤销)");
   CHECK(contains(uiCpp, "PAGE_VB_ARC2"), "§3 ui.cpp 有 Arc2 分发");
 
   // ============ §4 豆包 4 表情分档 (新四档, 左闭右开) ============
@@ -286,9 +286,12 @@ int main(int argc, char** argv) {
     // 水温/负荷长到 font4 是真长大 (King 页 font2 16px -> 26px)
     CHECK(textWidth4("81") == 28 && textWidth4("28") == 28, "§6 水温/负荷 font4 宽 28px");
   }
-  // King 页瓦片不动: drawTile 仍用原标签/值逻辑 (CJK_12 标签、font2 优先值、红叉右上)
-  CHECK(contains(uiCpp, "if (cjkStrWidth(t.label, FONT_CJK_12) + 2 <= w - 2)"), "§6 King drawTile 标签逻辑未动");
-  CHECK(contains(uiCpp, "drawCjkSpr(x + 4, y + 22, \"--\", FONT_CJK_12, TFT_RED);"), "§6 King 无效 -- 仍 CJK_12 红色 (变体页才用灰色 CJK_16)");
+  // fix20: King 方块瓦片改长条行, drawTile 删除, 变体瓦片保留
+  CHECK(contains(uiCpp, "if (!valid) color = KING_EXT_DIM;"),
+        "§6 fix20 King 长条行无效 -- 灰色");
+  CHECK(!contains(uiCpp, "const char* labs[4]") &&
+        contains(uiCpp, "restoreKingBackgroundRect(100, 2, 118, 18);"),
+        "§6 fix20b King 顶栏状态文字行已删, 中部只恢复背景");
 
   // ============ §7 表盘底部实时转速数字 ============
   CHECK(countSub(uiCpp, "RPM") >= 1, "§7 有 RPM 相关代码");
@@ -362,7 +365,7 @@ int main(int argc, char** argv) {
   // ============ §12 King 页本身不动 (回归) ============
   CHECK(contains(uiCpp, "uint16_t nc = (v >= 7) ? TFT_RED"), "§12 数字 7-8 红 (两页相同)");
   CHECK(contains(uiCpp, "if (deg >= 53.1f && deg <= 125.0f) return;"), "§12 King 刻度带区跳过逻辑未动");
-  CHECK(contains(uiCpp, "g_draw->drawString(\"1000R/M\", 260, 153);"), "§12 King 页仍画 1000R/M");
+  CHECK(contains(uiCpp, "g_draw->drawString(\"1000R/M\", 260, 161);"), "§12 King 页仍画 1000R/M");
 
   // ============ §13 fix2 (2026-12-11 实屏不像效果图: 变体表盘几何 + Arc2 底轨/底栏) ============
   // 变体表盘几何与 King 页分离 (King 数值原样不动)
@@ -371,13 +374,13 @@ int main(int argc, char** argv) {
         "§13 fix6 变体表盘中心 (236,132) 外径 76 盘面 65 数字 r55");
   CHECK(contains(uiCpp, "70, 73, 0, 72, 174, 87, 236, 191,"), "§13 fix7 变体针尖 r72 人物 (174,87) 转速数字 (236,191)");
   CHECK(contains(uiCpp, "35, -43, false, false};"), "§13 变体无内扇无梯形 (hasFan/hasTrap=false)");
-  CHECK(contains(uiCpp, "98, 102, 55, 100, 138, 86, 0, 0,"), "§13 King 几何原样 (扫弧 98-102 内扇 r55 人物 138,86)");
+  CHECK(contains(uiCpp, "98, 102, 55, 100, 138, 94, 0, 0,"), "§13 fix20c King 几何下移8px (扫弧 98-102 内扇 r55 人物 138,94)");
   CHECK(contains(uiCpp, "48, -58, true, true};"), "§13 King 有内扇有梯形");
   CHECK(contains(uiCpp, "if (g.hasFan && r2 >= g.rFanIn * g.rFanIn)"), "§13 内扇只 King 页画");
   CHECK(contains(uiCpp, "if (!kingGeo().hasTrap) return;"), "§13 梯形遮罩只 King 页画");
   // 左列车速/转速行变体页跳过
   CHECK(contains(uiCpp, "if (g_page != PAGE_KING_CYBER) {"), "§13 变体页跳过左列车速/转速行");
-  CHECK(contains(uiCpp, "if (g_page != PAGE_KING_CYBER) drawCjkSpr(12, 86, \"转速\""), "§13 变体页不画 \"转速\" 标签");
+  CHECK(contains(uiCpp, "g_draw->fillRect(0, 0, 94, 240, TFT_BLACK);"), "§13 fix20c King 左列纯黑底 x<94 (全页统一纯黑)");
   // 顶栏车里温度变体页白色 (King 页仍金色)
   CHECK(contains(uiCpp, "uint16_t cabinCol = cyber ? (g_vd.cabinValid ? TFT_WHITE : C_DIM) : C_GOLD;"),
         "§13 变体顶栏车里温度白色/无效灰, King 金色");
@@ -393,18 +396,18 @@ int main(int argc, char** argv) {
   CHECK(bgH.empty() && bgCpp.empty() && bgDataH.empty(),
         "§13 fix9 底图模块已删 (释放 153600B Flash)");
   CHECK(contains(vbCpp, "vbArc2Static") && contains(vbCpp, "arc2NumDeg"),
-        "§13 fix10 Arc2 静态层 fix4 代码绘制 (数字 0-8)");
+        "§13 fix20b Arc2 静态层回退 fix19b 代码绘制 (数字 0-8)");
   CHECK(contains(vbCpp, "arc2GradColorV") && contains(vbCpp, "ARC2_RED_DIM"),
-        "§13 fix10 Arc2 弧带 fix4 琥珀渐变 + 7-8 暗红底");
+        "§13 fix20b Arc2 弧带回退 fix19b 琥珀渐变 + 7-8 暗红底");
   CHECK(!contains(vbCpp, "arc2RestoreRect") && !contains(vbCpp, "s_arc2Cache"),
         "§13 fix10 Arc2 fix9 缓存/渐变恢复已撤销");
   CHECK(contains(vbCpp, "vbArc2CoolBar") && contains(vbCpp, "(cool - 20.0f) / 90.0f") &&
         contains(vbCpp, "f * 58.0f"),
-        "§13 fix10 COOLANT 条 fix4 样式按 (水温-20)/90 联动填充 (冷短热长)");
-  CHECK(contains(vbCpp, "pdVal(VB_S_ARC2_SPD, 110, 107, 76, 48, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);"),
-        "§13 fix10 Arc2 中央车速恢复 fix4 尺寸位置 (fix13 仅颜色变色)");
+        "§13 fix20b COOLANT 条回退 fix19b 样式按 (水温-20)/90 联动填充");
+  CHECK(contains(vbCpp, "pdVal(VB_S_ARC2_SPD, 110, 107, 76, 38, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);"),
+        "§13 fix20b Arc2 中央车速回退 fix19b (框高38不擦km/h)");
   CHECK(contains(uiCpp, "restoreKingBackgroundRect(0, 0, 320, 240)"),
-        "§13 fix9 King 静态层代码渐变 (底图已删)");
+        "§13 fix20c King 静态层背景恢复 (纯黑, 底图已删)");
   CHECK(contains(uiCpp, "kCyberFaceScale = 125"),
         "§13 fix7 人物原尺寸 125 (内容 80x80 贴原图)");
   // 共用底栏不动 (Arc/Round/Health/GPS 仍 PF_2)
@@ -420,7 +423,7 @@ int main(int argc, char** argv) {
   CHECK(!contains(vbCpp, "vbIconThermArc") && !contains(vbCpp, "vbIconGaugeArc"),
         "§14 fix9 Arc 原页水温/踏板图标已去");
   CHECK(contains(vbCpp, "pdVal(VB_S_ARC_PEDAL, 214, 164, 60, 30, b, TFT_WHITE, C_BG, PF_FS18, TL_DATUM);"),
-        "§14 fix9 Arc 原页踏板数字 PF_FS18 (小一档)");
+        "§14 Arc 原页踏板数字 PF_FS18 (fix19b 不改)");
 
   // fix9 HUD/转速页
   CHECK(!contains(vbCpp, "vbHudStatic") && contains(vbCpp, "vbTachStatic"),
@@ -481,7 +484,7 @@ int main(int argc, char** argv) {
         "§16 健康页档位走 pdVal 槽 (force 清缓存, 无同病)");
   // 同类手动缓存审计: Arc2 底栏平均油耗原未失效, fix12 一并修
   CHECK(contains(vbCpp, "s_arc2AvgStr[0] = 0;"),
-        "§16 Arc2 平均油耗缓存静态底栏重画时失效 (同病一并修)");
+        "§16 fix20b Arc2 平均油耗缓存静态底栏重画时失效 (同病一并修)");
   // 数据面证据: 41F 新鲜度 2 秒, 超时 gs 回落 "--" 而非空白; 解码位号不变
   {
     std::string canCpp = readFile(gauge + "/canbus.cpp");
@@ -548,9 +551,9 @@ int main(int argc, char** argv) {
   CHECK(contains(vbCpp, "if (!obdPidValid(P_SPEED)) return C_DIM;"),
         "§17 无数据灰 C_DIM");
   CHECK(contains(vbCpp, "pdVal(VB_S_ARC_SPD, 108, 92, 100, 52, b, vbSpeedColor(), C_BG, PF_6, TL_DATUM);"),
-        "§17 Arc 页车速变色 (坐标字体不变)");
-  CHECK(contains(vbCpp, "pdVal(VB_S_ARC2_SPD, 110, 107, 76, 48, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);"),
-        "§17 Arc 新页车速变色 (坐标字体不变)");
+        "§17 Arc 页车速变色原位 (fix19b 不改)");
+  CHECK(contains(vbCpp, "pdVal(VB_S_ARC2_SPD, 110, 107, 76, 38, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);"),
+        "§17 fix20b Arc 新页车速变色回退 fix19b (坐标字体不变)");
   CHECK(contains(vbCpp, "uint16_t spdCol = vbSpeedColor();") &&
         contains(vbCpp, "strcmp(b, s_tachSpd) != 0 || spdCol != s_tachSpdCol"),
         "§17 转速页车速变色 + 缓存含颜色");
@@ -602,10 +605,10 @@ int main(int argc, char** argv) {
   }
   CHECK(contains(vbCpp, "VB_S_ARC2_GEAR,  // fix14"),
         "§18 Arc2 档位 pdVal 新槽位 (追加末尾不重编号)");
-  CHECK(contains(vbCpp, "drawCjkSpr(160 - cjkStrWidth(\"档位\", FONT_CJK_12) / 2, 166, \"档位\","),
-        "§18 Arc2 档位标签 CJK_12 居中 x160 y166");
+  CHECK(contains(vbCpp, "drawCjkSpr(160 - cjkStrWidth(\"档位\", FONT_CJK_12) / 2, 168, \"档位\","),
+        "§18 fix20b Arc2 档位标签回退 fix19b CJK_12 居中 x160 y168");
   CHECK(contains(vbCpp, "pdVal(VB_S_ARC2_GEAR, 140, 180, 40, 26, gs, gearCol, C_BG, PF_4, MC_DATUM);"),
-        "§18 Arc2 档位字母 PF_4 居中 (160,193) 值框不碰底栏");
+        "§18 fix20b Arc2 档位字母回退 fix19b PF_4 居中 (160,193)");
   CHECK(countSub(vbCpp, "canbusHeard(0x41F) && g_bc.gear >= 0") == 4,
         "§18 41F 门控四处 (Arc/健康/转速页/Arc新页, 超时显 --)");
   // 几何不挤压: 值框 x140-180 (水温 °C 止 x116 / 踏板标签起 x232),
@@ -636,21 +639,22 @@ int main(int argc, char** argv) {
         "§19 Arc 底栏流速死格换运行时间");
   CHECK(!contains(vbCpp, "vbPidStr(P_FUEL_RATE"),
         "§19 Arc 底栏不再读燃油流速 0x5E");
-  CHECK(contains(vbCpp, "VB_S_G_SNR") &&
-        contains(vbCpp, "pdVal(VB_S_G_SNR, 290, 182, 24, 16, b, snrCol, C_BG, PF_2, TL_DATUM);"),
-        "§19 GPS 页信号 SNR 显示槽位/坐标");
+  CHECK(contains(vbCpp, "s_gpsSnrCache = -2;") &&
+        contains(vbCpp, "pdText(216, 190, b, col, PF_2, ML_DATUM);"),
+        "§19 fix20 GPS 信号强度数值/缓存失效");
   CHECK(266 + 24 <= 290 && 290 + 24 <= 320,
         "§19 GPS 信号标签/值几何不溢出不重叠");
 
   // ============ §20 fix16 健康页底栏油量死格换运行时间 ============
   // 用户令: 健康页油量 (0x2F ECU 不回恒 --) 换运行时间 (0x1F 活),
   // 标签 "运行时间", 几何同 GPS 页 (标签 x110/值框 176,44), 布局样式不动。
-  CHECK(contains(vbCpp, "else if (page == PAGE_VB_GPS || page == PAGE_VB_HEALTH) {"),
-        "§20 健康/GPS 底栏中段同分支 (运行时间)");
-  CHECK(contains(vbCpp, "drawCjkSprGray4(110, 211, \"运行时间\", uiGray4Font16(), TFT_WHITE);"),
-        "§20 健康底栏标签 运行时间 灰度16 x110");
-  CHECK(contains(vbCpp, "pdVal(VB_S_FOOT_FUEL, 176, 210, 44, 20, b, TFT_WHITE, VB_FOOTBG, PF_2, TL_DATUM);"),
-        "§20 健康底栏运行时间值框 (176,210,44,20) 同 GPS");
+  CHECK(contains(vbCpp, "if (page == PAGE_VB_HEALTH) {") &&
+        contains(vbCpp, "短期修正"),
+        "§20 fix20 健康底栏冻结 (点火/短期/长期)");
+  CHECK(contains(vbCpp, "const char* labels[3] = {\"本趟里程\", \"本趟时间\", \"平均油耗\"};"),
+        "§20 fix20 GPS 底栏标签 本趟里程/时间/平均油耗");
+  CHECK(contains(vbCpp, "pdVal(VB_S_FOOT_FUEL, 110, 219, 100, 18, b, TFT_WHITE, VB_FOOTBG, PF_2, MC_DATUM);"),
+        "§20 fix20 健康底栏短期修正值框冻结");
   CHECK(!contains(vbCpp, "P_FUEL_LEVEL"),
         "§20 vbpages 不再读油量 0x2F (底栏中段无死格)");
   CHECK(!contains(vbCpp, "fuelLbl"),

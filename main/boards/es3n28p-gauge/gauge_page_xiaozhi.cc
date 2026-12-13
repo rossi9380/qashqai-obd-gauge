@@ -1,5 +1,7 @@
 // ============================================================
 // 小智页 v17 仪表盘式 (第 10 页, 二期)
+// 定版: 2026-11-25 用户「就这样」; 2026-12-08 用户确认改回此版
+// 样图 mockup/page5-xiaozhi-v17-{default,hot,fault,offline}.png
 // 规格 docs/UI定版规格.md「第五页」节 (左右分栏版 v14 系 + v17 收尾)
 // 布局 320×240 (样图 1280×960 ÷4):
 //   顶栏: 小智状态(在线绿点/离线灰点) + 车速·转速(居中, 随值变色) + 日期·农历(右)
@@ -87,17 +89,18 @@ static const int kWxSunCx = 148, kWxSunCy = 61, kWxSunR = 10;
 static const int kWxCondX = 168, kWxCondY = 47;  // 天气 CJK16
 static const int kWxCityX = 168, kWxCityY = 67;  // 城市 CJK12 (47 号第一批)
 static const int kWxTempCx = 251, kWxTempY = 42; // 大温度 CJK24 居中
-static const int kWxRow1Y = 82, kWxRow2Y = 96;   // 两行 CJK9
-static const int kWxDivY = 113;                  // 天气卡分隔线
-static const int kWxCellW = 43;                  // 逐时格宽
-static const int kWxIconY = 120, kWxHourY = 127; // 逐时图标/文字 y
+static const int kWxRow1Y = 80, kWxRow2Y = 93;   // 两行 CJK9 (fix19 上移给逐时让位)
+static const int kWxDivY = 108;                  // 天气卡分隔线
+static const int kWxCellW = 46;                  // 逐时格宽 (fix19 43->46 拉开)
+static const int kWxIconY = 119, kWxHourY = 129; // 逐时图标/文字 y
 static const int kWxTripLabY = 117, kWxTripValY = 126; // 离线本趟条 标签/值 y
-// 底部双卡 (y 145..230)
-static const int kCardY0 = 145, kCardY1 = 230;
+// 底部双卡 (fix19: y 145..218 上收, 底缘避开页码药丸 y221,
+// 原卡底 230 被药丸压住裁切半行)
+static const int kCardY0 = 145, kCardY1 = 218;
 static const int kVehX0 = 123, kVehX1 = 215;   // 车辆卡
 static const int kHomeX0 = 221, kHomeX1 = 310; // 家里卡
-static const int kCardTitleY = 150;            // 栏目标签 CJK12 金 (47 号第一批)
-static const int kCardRowY[4] = {166, 182, 197, 213}; // 行 y (CJK9)
+static const int kCardTitleY = 149;            // 栏目标签 CJK12 金 (47 号第一批)
+static const int kCardRowY[4] = {165, 179, 193, 207}; // 行 y (CJK9, fix19 等距14)
 
 // 天气状况码: 0 晴 1 多云 2 阴 3 雨 4 雷阵雨 5 雪 6 雾
 static const char* kCondText[7] = {"晴", "多云", "阴", "雨", "雷阵雨", "雪", "雾"};
@@ -232,6 +235,42 @@ static void drawWxIconSmall(int cx, int y, int cond) {
       tft.drawFastHLine(cx - 7, y - 3, 14, kCloud);
       tft.drawFastHLine(cx - 5, y + 1, 10, kCloud);
       tft.drawFastHLine(cx - 7, y + 5, 14, kCloud);
+      break;
+  }
+}
+
+// 逐时图标放大版 (fix19: 半径约 1.4 倍, 4 时段一眼看清)
+static void drawWxIconMed(int cx, int y, int cond) {
+  switch (cond) {
+    case 0:
+      tft.fillCircle(cx, y, 6, kSun);
+      for (int a = 0; a < 360; a += 45) {
+        float rad = a * 3.14159f / 180.0f;
+        tft.drawLine(cx + (int)(8 * cosf(rad)), y + (int)(8 * sinf(rad)),
+                     cx + (int)(11 * cosf(rad)), y + (int)(11 * sinf(rad)), kSun);
+      }
+      break;
+    case 1:
+      tft.fillCircle(cx - 5, y - 3, 5, kSun);
+      tft.fillCircle(cx + 2, y + 2, 6, kCloud);
+      tft.fillCircle(cx + 8, y + 2, 4, kCloud);
+      tft.fillRect(cx - 4, y + 2, 16, 5, kCloud);
+      break;
+    case 2:
+      tft.fillCircle(cx - 4, y, 6, kCloud);
+      tft.fillCircle(cx + 4, y, 6, kCloud);
+      tft.fillRect(cx - 10, y, 20, 5, kCloud);
+      break;
+    case 3:
+      tft.fillCircle(cx - 4, y - 3, 6, kCloud);
+      tft.fillCircle(cx + 4, y - 3, 6, kCloud);
+      tft.fillRect(cx - 10, y - 3, 20, 5, kCloud);
+      tft.drawLine(cx - 5, y + 5, cx - 6, y + 10, kRainBlue);
+      tft.drawLine(cx, y + 5, cx - 1, y + 10, kRainBlue);
+      tft.drawLine(cx + 5, y + 5, cx + 4, y + 10, kRainBlue);
+      break;
+    default:
+      drawWxIconSmall(cx, y, cond);
       break;
   }
 }
@@ -434,9 +473,9 @@ static void drawWeatherCard(bool online) {
     snprintf(r2l, sizeof r2l, "湿度%d%% %.7s风%d级", s_weather.humidity, s_weather.windDir,
              s_weather.windLevel);
     snprintf(r2r, sizeof r2r, "空气%.15s 紫外线%.15s", s_weather.air, s_weather.uv);
-    drawCjkSpr(132, kWxRow1Y, r1l, FONT_CJK_9, kText);
+    drawCjkSpr(131, kWxRow1Y, r1l, FONT_CJK_9, kText);
     drawCjkSpr(303 - cjkStrWidth(r1r, FONT_CJK_9), kWxRow1Y, r1r, FONT_CJK_9, kText);
-    drawCjkSpr(132, kWxRow2Y, r2l, FONT_CJK_9, kMuted);
+    drawCjkSpr(131, kWxRow2Y, r2l, FONT_CJK_9, kMuted);
     drawCjkSpr(303 - cjkStrWidth(r2r, FONT_CJK_9), kWxRow2Y, r2r, FONT_CJK_9, kMuted);
   } else if (cached) {
     // 存货: 明标更新时间与已离线时长, 不装实时
@@ -457,23 +496,23 @@ static void drawWeatherCard(bool online) {
     char r1[80];
     snprintf(r1, sizeof r1, "%s 更新的存货·已离线%u小时%u分", upd,
              (unsigned)(offMin / 60), (unsigned)(offMin % 60));
-    drawCjkSpr(132, kWxRow1Y, r1, FONT_CJK_9, kMuted);
-    drawCjkSpr(132, kWxRow2Y, "联网后自动刷新", FONT_CJK_9, kFaint);
+    drawCjkSpr(131, kWxRow1Y, r1, FONT_CJK_9, kMuted);
+    drawCjkSpr(131, kWxRow2Y, "联网后自动刷新", FONT_CJK_9, kFaint);
   } else {
-    drawCjkSpr(132, kWxRow1Y, "今日 --~--°", FONT_CJK_9, kMuted);
+    drawCjkSpr(131, kWxRow1Y, "今日 --~--°", FONT_CJK_9, kMuted);
     drawCjkSpr(303 - cjkStrWidth("明日 --", FONT_CJK_9), kWxRow1Y, "明日 --", FONT_CJK_9, kMuted);
-    drawCjkSpr(132, kWxRow2Y, "湿度 --% 风力 --级", FONT_CJK_9, kMuted);
+    drawCjkSpr(131, kWxRow2Y, "湿度 --% 风力 --级", FONT_CJK_9, kMuted);
     drawCjkSpr(303 - cjkStrWidth("空气 -- 紫外线 --", FONT_CJK_9), kWxRow2Y,
                "空气 -- 紫外线 --", FONT_CJK_9, kMuted);
   }
   // 分隔线
-  tft.drawFastHLine(130, kWxDivY, 303 - 130, kEdge);
+  tft.drawFastHLine(131, kWxDivY, 302 - 131, kEdge);
   // 底部: 在线逐时 4 格 / 离线本趟数据条 (实时真数据)
   if (live) {
     for (int i = 0; i < 4; i++) {
-      int cx = 130 + kWxCellW * i + kWxCellW / 2;
+      int cx = 126 + kWxCellW * i + kWxCellW / 2;
       const WeatherHour& h = s_weather.hours[i];
-      drawWxIconSmall(cx, kWxIconY, h.cond);
+      drawWxIconMed(cx, kWxIconY, h.cond);  // fix19 放大
       char lab[24];
       snprintf(lab, sizeof lab, "%s %d°", h.label, h.tempC);
       int lw = cjkStrWidth(lab, FONT_CJK_9);
@@ -492,7 +531,7 @@ static void drawWeatherCard(bool online) {
     if (g_vd.tripMaxCoolant > -40) snprintf(vals[3], sizeof vals[3], "%.0f℃", g_vd.tripMaxCoolant);
     else snprintf(vals[3], sizeof vals[3], "--");
     for (int i = 0; i < 4; i++) {
-      int cx = 130 + kWxCellW * i + kWxCellW / 2;
+      int cx = 126 + kWxCellW * i + kWxCellW / 2;
       int lw = cjkStrWidth(kTripLab[i], FONT_CJK_9);
       drawCjkSpr(cx - lw / 2, kWxTripLabY, kTripLab[i], FONT_CJK_9, kFaint);
       int vw = cjkStrWidth(vals[i], FONT_CJK_12);
@@ -501,7 +540,7 @@ static void drawWeatherCard(bool online) {
   } else {
     // 在线但无数据: 逐时显 --
     for (int i = 0; i < 4; i++) {
-      int cx = 130 + kWxCellW * i + kWxCellW / 2;
+      int cx = 126 + kWxCellW * i + kWxCellW / 2;
       const char* lab = (i == 0) ? "现在" : (i == 1) ? "18时" : (i == 2) ? "19时" : "20时";
       char tmp2[16];
       snprintf(tmp2, sizeof tmp2, "%s --°", lab);
@@ -517,8 +556,8 @@ static void drawVehicleCard() {
   tft.drawRoundRect(kVehX0, kCardY0, kVehX1 - kVehX0, kCardY1 - kCardY0, 6, kEdge);
   tft.drawFastHLine(kVehX0 + 7, kCardY0 + 1, kVehX1 - kVehX0 - 14, kPanelHi);
   // 47 号第一批 step 2: 卡题 车辆 9→12px (24px, y150..162, 距行0 y166 有 3 行间隙)。
-  drawCjkSpr(kVehX0 + 6, kCardTitleY, "车辆", FONT_CJK_12, kGold);
-  int tx = kVehX0 + 13;
+  drawCjkSpr(kVehX0 + 8, kCardTitleY, "车辆", FONT_CJK_12, kGold);
+  int tx = kVehX0 + 14;  // fix19 三卡内边距统一: 题+8 正文+14
   char buf[24];
   // 电瓶
   if (g_vd.linked) snprintf(buf, sizeof buf, "电瓶 %.1fV", g_vd.voltage);
@@ -557,8 +596,8 @@ static void drawHomeCard() {
   tft.drawRoundRect(kHomeX0, kCardY0, kHomeX1 - kHomeX0, kCardY1 - kCardY0, 6, kEdge);
   tft.drawFastHLine(kHomeX0 + 7, kCardY0 + 1, kHomeX1 - kHomeX0 - 14, kPanelHi);
   // 47 号第一批 step 2: 卡题 家里 9→12px (同车辆)。
-  drawCjkSpr(kHomeX0 + 6, kCardTitleY, "家里", FONT_CJK_12, kGold);
-  int tx = kHomeX0 + 13;
+  drawCjkSpr(kHomeX0 + 8, kCardTitleY, "家里", FONT_CJK_12, kGold);
+  int tx = kHomeX0 + 14;
   if (!s_home.online) {
     // 未配置：整卡只显「未配置」，不留旧数据装实时
     drawCjkSpr(tx, kCardRowY[1], "未配置", FONT_CJK_12, kMuted);

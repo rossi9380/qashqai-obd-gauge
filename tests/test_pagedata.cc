@@ -112,13 +112,13 @@ int main(int argc, char** argv) {
   // Arc 第 3 页: 进气压力 -> 油门踏板; 油量(底栏) -> 燃油流速。
   // fix4 2026-12-11: O2B2 格改回档位显示; 踏板数值放大 PF_FS24、"%" 删除、标签改灰度 16px。
   CHECK(contains(vbCpp, "vbPidStr(P_PEDAL, \"%.0f\", b, sizeof b);"),
-        "arc: pedal source P_PEDAL %.0f");
+        "arc: pedal source P_PEDAL %.0f (fix19b Arc原页不改, 无%)");
   CHECK(contains(vbCpp, "pdVal(VB_S_ARC_PEDAL, 214, 164, 60, 30, b, TFT_WHITE, C_BG, PF_FS18, TL_DATUM)"),
-        "arc: pedal value PF_FS18 小一档, box (214,164,60,30) fix9");
+        "arc: pedal value PF_FS18 (fix19b Arc原页不改)");
   CHECK(!contains(vbCpp, "drawCjkSpr(222, 188, \"%\", FONT_CJK_12, TFT_WHITE);"),
         "arc: pedal % removed (fix4)");
   CHECK(contains(vbCpp, "drawCjkSprGray4(214, 144, \"油门踏板\", uiGray4Font16(), TFT_WHITE);"),
-        "arc: pedal label 油门踏板 gray4 16px at (214,144) fix9 去图标左移");
+        "arc: pedal label 油门踏板 gray16 (fix19b Arc原页不改)");
   CHECK(!contains(vbCpp, "vbIconThermArc"),
         "arc: thermometer icon removed (fix9)");
   CHECK(!contains(vbCpp, "vbIconGaugeArc"),
@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
         contains(vbCpp, "case 'D': gearCol = VB_RGB(70, 160, 255)"),
         "fix8 arc: gear big font4x2, P red/R orange/N green/D blue");
   CHECK(contains(vbCpp, "drawCjkSpr(294, 108, \"档位\", FONT_CJK_9, TFT_WHITE);"),
-        "arc: gear label 档位 at (294,108)");
+        "arc: gear label 档位 (fix19b Arc原页不改)");
   CHECK(!contains(vbCpp, "vbPidStr(P_O2B2, \"%.2f\", b, sizeof b);"),
         "arc: O2B2 no longer shown on Arc page (fix4)");
   // fix4 2026-12-11: Round 页整页删除 (短期/长期修正、节气门指令三格随页删除)。
@@ -173,10 +173,11 @@ int main(int argc, char** argv) {
         "vbDraw passes page to footer static");
   CHECK(contains(vbCpp, "vbFooterDynamic(page);"),
         "vbDraw passes page to footer dynamic");
-  CHECK(contains(vbCpp, "else if (page == PAGE_VB_GPS || page == PAGE_VB_HEALTH) {"),
-        "fix16 footer Health/GPS middle = runtime branch");
-  CHECK(contains(vbCpp, "drawCjkSprGray4(110, 211, \"运行时间\", uiGray4Font16(), TFT_WHITE);"),
-        "fix16 footer Health label 运行时间 gray4 at (110,211)");
+  // fix20: 健康冻结 (fix19 三栏点火/短期/长期), GPS 外部版底栏 本趟里程/时间/平均油耗
+  CHECK(contains(vbCpp, "if (page == PAGE_VB_GPS) {"),
+        "fix20 footer GPS own branch");
+  CHECK(contains(vbCpp, "const char* labels[3] = {\"本趟里程\", \"本趟时间\", \"平均油耗\"};"),
+        "fix20 footer GPS labels trip km/time/avg fuel");
   CHECK(contains(vbCpp, "drawCjkSprGray4(128, 211, \"运行\", uiGray4Font16(), TFT_WHITE);"),
         "fix15 footer Arc label 运行 gray4 at (128,211)");
   CHECK(contains(vbCpp, "vbRuntimeStr(b, sizeof b);"),

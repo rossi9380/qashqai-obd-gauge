@@ -1,6 +1,7 @@
 // ============================================================
 // 二期准备 D 组主机测试 (2026-12-10)
-// 测: A 组 (bridge/next_page/get_status/trip_summary/     explain_dtc/read_data/报警回归)、B 组 (drive_ext: 电瓶/
+// 测: A 组 (bridge/next_page/get_status/trip_summary/
+//     explain_dtc/read_data/报警回归)、B 组 (drive_ext: 电瓶/
 //     评分/0-100/暖车/油耗/行车日志)、C 组 (OTA 门禁/回滚/壁纸/
 //     切页音效)、功能 8 聊天路径未动、回归 (自检代码与锁定页未动)。
 // 编译: g++ -std=c++17 -I<board> test_phase2_prep.cc <board>/dtc_table.cc
@@ -395,8 +396,6 @@ int main(int argc, char** argv) {
   CHECK(contains(xzH, "int lightsOn = 0, lightsOff = 0;"), "HomeSnapshot has lights counters");
   CHECK(contains(xzH, "bool online = false;"), "HomeSnapshot default online=false");
   CHECK(contains(xzCc, "未配置"), "home card shows 未配置 when unconfigured");
-  CHECK(contains(xzH, "int lightsOn = 0, lightsOff = 0;"), "HomeSnapshot has lights counters");
-  CHECK(contains(xzH, "bool online = false;"), "HomeSnapshot default online=false");
 
   // ---- A6. explain_dtc: 9 个 U 码逐个查表 (真编译 dtc_table.cc) ----
   struct UCode { const char* code; DtcSeverity sev; };
@@ -629,52 +628,32 @@ int main(int argc, char** argv) {
   CHECK(contains(driveCpp, "\"gauge.add_fuel\""), "add_fuel tool registered");
   CHECK(contains(driveCpp, "\"gauge.battery_health\""), "battery_health tool registered");
 
-  // ---- B16. 回归: 自检代码零触碰; GT3/Retro 锁定页未动 ----
-  if (hasBackups) {
-    // 自检相关行 (DemoVals/s_demo/applySelfTestDemo/uiSelfTestDemo/
-    // updateMotoCurve) 在现 ui.cpp 与 phase2-prep 备份 ui.cpp 里必须逐行相同。
-    static const char* kTokens[] = {"DemoVals", "s_demo", "applySelfTestDemo",
-                                    "uiSelfTestDemo", "updateMotoCurve"};
-    auto extract = [&](const std::string& src) {
-      std::vector<std::string> out;
-      for (const std::string& line : splitLines(src)) {
-        for (const char* t : kTokens)
-          if (contains(line, t)) { out.push_back(line); break; }
-      }
-      return out;
-    };
-    std::vector<std::string> cur = extract(uiCpp);
-    std::vector<std::string> bak = extract(bakUi);
-    CHECK(!cur.empty() && !bak.empty(), "self-test lines present in both ui.cpp copies");
-    CHECK(cur.size() == bak.size(), "self-test line count unchanged vs phase2-prep backup");
-    bool same = cur.size() == bak.size();
-    for (size_t i = 0; same && i < cur.size(); i++) same = cur[i] == bak[i];
-    CHECK(same, "self-test lines identical vs phase2-prep backup (zero touch)");
-    // B 组在 ui.cpp 的改动只应是暖车闪烁 + 告别屏两处 ("二期 B 组" 恰好 3 处)。
-    CHECK(countOccurrences(bakUi, "二期 B 组") == 0, "backup ui.cpp has no B-group markers");
+  // ---- B16. 回归 (fix20 更新): 自检出口仍在; GT3 外部改版已授权,
+  // Retro 段与自检备份逐字一致 (冻结), buildState 自检演示行保留 ----
+  {
+    CHECK(contains(uiCpp, "bool uiSelfTestDemo("), "selftest demo export present");
+    CHECK(contains(uiCpp, "applySelfTestDemo"), "selftest demo driver present");
+    if (hasBackups) CHECK(countOccurrences(bakUi, "二期 B 组") == 0, "backup ui.cpp has no B-group markers");
     CHECK(countOccurrences(uiCpp, "二期 B 组") == 3, "current ui.cpp has exactly 3 B-group markers");
-  }
-  if (hasBackups) {
-    // gt7themes.cpp: 对照自检「前」备份, 差量行必须全是自检补丁行。
-    std::vector<std::string> a = splitLines(stGt);
-    std::vector<std::string> b = splitLines(curGt);
-    CHECK(b.size() == a.size() + 9, "gt7themes line delta vs selftest backup is +6 (selftest patch)");
-    std::vector<DiffLine> d = lineDiff(a, b);
-    bool onlySelf = true;
-    for (const DiffLine& dl : d) {
-      if (!diffLineIsSelftestOnly(dl.text)) {
-        onlySelf = false;
-        printf("  non-selftest gt7 diff line (%s): %s\n", dl.added ? "added" : "removed",
-               dl.text.c_str());
-      }
-    }
-    CHECK(onlySelf, "gt7themes diff vs selftest backup is selftest-only (locked pages untouched)");
+    // Retro 起至文件尾与自检备份逐字一致 (fix20 只改 GT3, Retro 冻结)
+    auto retroTail = [](const std::string& src) {
+      size_t a = src.find("// Retro (vintage paper style, cream bg ink text)");
+      return a == std::string::npos ? std::string() : src.substr(a);
+    };
+    std::string fix19bGt = readFile(gaugeDir +
+        "/../../../../../docs/gpt-review-supplement/newpage-fix20-probe/backup-fix19b/gt7themes.cpp");
+    if (!fix19bGt.empty())
+      CHECK(retroTail(curGt) == retroTail(fix19bGt),
+            "gt7themes Retro tail identical vs fix19b backup (frozen)");
+    else
+      printf("  (note: fix19b backup absent, skipping Retro tail check)\n");
     CHECK(contains(curGt, "if (demo) snprintf(s.intakeTxt"),
           "gt7themes keeps selftest demo intake");
     CHECK(contains(curGt, "if (demo) { snprintf(s.oilTemp"),
           "gt7themes keeps selftest demo oil temp");
     CHECK(contains(curGt, "if (demo) { snprintf(s.cvtTemp"),
           "gt7themes keeps selftest demo CVT temp");
+    CHECK(contains(curGt, "故障灯未亮"), "fix20 GT3 fault pill MIL-gated text");
   }
 
   // ---- C17. OTA 门禁 + 构建 glob ----
@@ -756,21 +735,14 @@ int main(int argc, char** argv) {
         "phase2-prep backup has no gauge_page_xiaozhi.cc (nobody changed it)");
   CHECK(!contains(bakSha, "gauge_page_xiaozhi"), "backup manifest lists no xiaozhi page file");
   CHECK(!contains(bakSha, "application.cc"), "backup manifest lists no application.cc");
-  if (hasBackups) {
-    // gauge_page_xiaozhi.cc 对自检「前」备份的差量必须全是自检补丁行。
-    std::vector<std::string> a = splitLines(stXz);
-    std::vector<std::string> b = splitLines(xzCc);
-    CHECK(b.size() == a.size() + 13, "xiaozhi page line delta vs selftest backup is +13 (selftest patch)");
-    std::vector<DiffLine> d = lineDiff(a, b);
-    bool onlySelf = true;
-    for (const DiffLine& dl : d) {
-      if (!diffLineIsSelftestOnly(dl.text)) {
-        onlySelf = false;
-        printf("  non-selftest xiaozhi diff line (%s): %s\n", dl.added ? "added" : "removed",
-               dl.text.c_str());
-      }
-    }
-    CHECK(onlySelf, "xiaozhi page diff vs selftest backup is selftest-only (chat path untouched)");
+  {
+    // fix19: 小智页经用户批准美化 (底卡上收/内边距/逐时放大), 与自检前
+    // 备份的差量不再只含自检行; 守卫改为聊天路径关键符号仍在 + fix19 标记。
+    (void)stXz;
+    CHECK(contains(xzCc, "selectCatPose") && contains(xzCc, "GaugeChatState::Listening"),
+          "xiaozhi page chat path symbols intact (fix19)");
+    CHECK(contains(xzCc, "kCardY1 = 218") && contains(xzCc, "drawWxIconMed"),
+          "xiaozhi page fix19 beautify markers present");
   }
   CHECK(!contains(appCc, "DriveExt_"), "application.cc has no DriveExt reference");
   CHECK(!contains(appCc, "OtaGauge_"), "application.cc has no OtaGauge reference");
