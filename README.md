@@ -1,5 +1,7 @@
 # Qashqai OBD Gauge · 逍客 OBD 仪表
 
+**作者 Author：by：抖音搜索啊赛 · by: Douyin search Asai · rossi9380** ｜ 仪表自有部分非商业许可，商用须同意（见 [LICENSE](LICENSE)）
+
 **一块 ¥135 自己做的车载仪表**：ESP32-S3 + 2.8 寸彩屏，插上 OBD 口就能看 12 页主题仪表、听报警、清故障码，还带 CAN 监听、GPS 和语音助手页。为 2017 款日产逍客（J11，2.0L + CVT）实车开发，读不到的数据一律显示 `--`，绝不编假数据。
 
 > [English](README_EN.md) · [使用手册](MANUAL.md) · [Manual (EN)](MANUAL_EN.md) · [物料清单 BOM](BOM.md) · [BOM (EN)](BOM_EN.md) · [接线图](docs/接线图.md)
@@ -115,4 +117,12 @@
 
 ## 许可与致谢
 
-MIT。基于上游 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)（MIT）的语音助手框架，仪表、CAN/OBD、页面与外壳为本项目自有工作。GT3/Retro 主题版式参考 GT7 主题源码原值重绘。
+作者：**by：抖音搜索啊赛 / by: Douyin search Asai / rossi9380**（https://github.com/rossi9380）。仪表固件、页面、CAN/OBD、外壳与文档为作者自有工作，固件诊断页标题栏亦有作者署名。
+
+双许可（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）：
+
+- **仪表自有部分**（`main/boards/es3n28p-gauge/`、`case/`、`docs/`、README/MANUAL/BOM、仪表主机测试）：[PolyForm Noncommercial 1.0.0](LICENSE-PolyForm-Noncommercial)。个人/爱好/研究等非商业使用免费；**商业使用（卖整机、套件或收费服务）须事先取得作者（抖音搜索啊赛 / Douyin search Asai / rossi9380）书面同意**，商用授权联系 zft93809380@gmail.com，或走 GitHub / 本仓库 issue。再分发须保留版权与 Required Notice。
+- **上游框架**：基于 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)，上游代码保持原 [MIT](LICENSE-MIT) 许可，不受上面非商业条款影响。
+- v2.5.5 及以前版本整体为 MIT，已取得副本的授权不可撤销；双许可自其后首个版本起生效。
+
+GT3/Retro 主题版式参考 GT7 主题源码原值重绘。

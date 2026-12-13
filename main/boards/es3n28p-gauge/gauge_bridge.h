@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 仪表 ↔ 小智 桥（二期核心）
 // 职责：

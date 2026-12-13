@@ -1,5 +1,7 @@
 # Qashqai OBD Gauge
 
+**Author: by: Douyin search Asai · by：抖音搜索啊赛 · rossi9380** | Gauge-specific work is noncommercial-licensed; commercial use needs permission (see [LICENSE](LICENSE))
+
 **A ¥135 DIY car gauge**: ESP32-S3 + 2.8" color screen. Plug it into the OBD port and get 12 switchable gauge themes, audible alarms, DTC clearing, CAN listening, GPS, and a voice-assistant page. Developed on a real 2017 Nissan Qashqai (J11, 2.0L + CVT). Anything it cannot read shows `--` — never fake data.
 
 > [中文](README.md) · [Manual](MANUAL_EN.md) · [使用手册](MANUAL.md) · [BOM](BOM_EN.md) · [物料清单](BOM.md) · [Wiring](docs/接线图_EN.md)
@@ -115,4 +117,12 @@ If this project helps you, a coffee for the author is welcome (WeChat Pay / Alip
 
 ## License & Credits
 
-MIT. Built on the upstream [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) (MIT) voice-assistant framework; the gauge, CAN/OBD, pages, and case are this project's own work. GT3/Retro layouts were redrawn from GT7 theme source values.
+Author: **by: Douyin search Asai / by：抖音搜索啊赛 / rossi9380** (https://github.com/rossi9380). The gauge firmware, pages, CAN/OBD decoding, case, and documentation are the author's own work; the firmware diagnostics page also carries the author attribution in its title bar.
+
+Dual licensing (see [LICENSE](LICENSE) and [NOTICE](NOTICE)):
+
+- **Gauge-specific work** (`main/boards/es3n28p-gauge/`, `case/`, `docs/`, README/MANUAL/BOM, gauge host tests): [PolyForm Noncommercial 1.0.0](LICENSE-PolyForm-Noncommercial). Personal, hobby, research, and other noncommercial use is free; **commercial use (selling devices, kits, or paid services) requires prior written permission from the author (Douyin search Asai / 抖音搜索啊赛 / rossi9380)** — commercial licensing contact: zft93809380@gmail.com, or via GitHub / an issue in this repository. Redistribution must keep the copyright and Required Notice.
+- **Upstream framework**: built on [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32); upstream code remains under its original [MIT](LICENSE-MIT) license and is not affected by the noncommercial terms above.
+- Releases up to v2.5.5 were MIT as a whole and that grant cannot be revoked for copies already obtained; dual licensing applies from the first release after v2.5.5.
+
+GT3/Retro layouts were redrawn from GT7 theme source values.

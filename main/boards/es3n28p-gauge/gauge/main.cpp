@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 逍客 OBD 仪表 - 二期合一固件（IDF 6.1 + 小智 v2.6.0）
 // 板子: LCDWiki ES3N28P (ESP32-S3 N16R8, ILI9341 320x240, ES8311)

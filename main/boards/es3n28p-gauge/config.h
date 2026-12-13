@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 #ifndef _BOARD_CONFIG_H_
 #define _BOARD_CONFIG_H_
 

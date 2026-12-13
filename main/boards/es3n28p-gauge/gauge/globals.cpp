@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // 全局变量定义 (data.h 里是 extern 声明)
 // 正式固件 v1.0 与探测固件 v0.2 共用
 #include "data.h"

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 仪表远程 OTA（二期功能 9，C 组）
 // MCP 工具 gauge.ota_update：语音触发升级。门禁先行（桥的

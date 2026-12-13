@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // LittleFS.h —— Arduino LittleFS 兼容垫片（二期合一固件）
 // 底层走 IDF esp_littlefs（分区 label "littlefs"，挂载点 /littlefs）+ stdio。

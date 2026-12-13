@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 仪表 ↔ 小智 桥实现（二期）
 // 线程归属：Tick/WakeXiaozhi 由仪表任务调；MCP 工具由小智主任务调。

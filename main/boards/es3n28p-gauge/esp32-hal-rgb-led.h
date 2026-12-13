@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // esp32-hal-rgb-led.h —— Arduino core 的 neopixelWrite 垫片
 // 底层走 IDF led_strip（RMT），只供 es3n28p-gauge 板的仪表 RGB 灯使用。

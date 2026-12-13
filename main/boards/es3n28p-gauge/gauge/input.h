@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 单按钮导航 (IO3 外接 12mm 换页按钮, INPUT_PULLUP, LOW=按下)
 // BOOT (GPIO0) 只保留桌面调试短按切页, 不作为正式导航依赖。

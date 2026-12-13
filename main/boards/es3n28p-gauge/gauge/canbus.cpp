@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // CAN 广播帧解码 (opendbc X-Trail 2017 DBC, MIT)
 // 精确 placement 来源: cargeek.org 镜像 (opendbc rev 6b1645c362)

@@ -1,5 +1,7 @@
 # Qashqai OBD Gauge · User Manual
 
+Author: by: Douyin search Asai · by：抖音搜索啊赛 · rossi9380 | Noncommercial license; commercial licensing: zft93809380@gmail.com
+
 > For anyone who picks up this project and wants to build one: what to buy, how to wire it, how to build and flash it, how to use each page, how to configure WiFi, and how to clear fault codes.
 > [手册（中文）](MANUAL.md) · [README](README_EN.md) · [BOM](BOM_EN.md)
 
@@ -263,3 +265,9 @@ Troubleshooting:
 | [docs/车载小智功能清单.md](docs/车载小智功能清单.md) | Feature list, incl. phase-2 plan (Chinese) |
 | [docs/实现清单-v1.0.md](docs/实现清单-v1.0.md) | Phase-1 implementation list (Chinese) |
 | [docs/待下单核对表.md](docs/待下单核对表.md) | Pre-order checklist (Chinese) |
+
+---
+
+## Author & License
+
+Author: **by: Douyin search Asai / by：抖音搜索啊赛 / rossi9380** (https://github.com/rossi9380). Gauge-specific work (firmware, pages, CAN/OBD, case, documentation, screenshots) is under PolyForm Noncommercial 1.0.0: noncommercial use is free; commercial use requires the author's prior written permission (GitHub or an issue in this repository). The upstream xiaozhi-esp32 framework remains under its original MIT license. See `LICENSE`, `LICENSE-PolyForm-Noncommercial`, `LICENSE-MIT`, and `NOTICE` in the repository root. Releases up to v2.5.5 were MIT as a whole and cannot be revoked.

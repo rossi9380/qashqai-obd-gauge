@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // Preferences.h —— Arduino Preferences 兼容垫片（二期合一固件）
 // 底层走 IDF NVS，命名空间与键名与阶段 5 完全一致（"gauge" / lastPage /

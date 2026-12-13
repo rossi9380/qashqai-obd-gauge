@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 联网取数任务 (32 号报告第 4/5 项; 2026-12-08)
 // 见 netfetch.h。取数失败不碰快照、不编数、不阻塞 UI。

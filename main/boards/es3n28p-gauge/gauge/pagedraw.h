@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // pagedraw: 主题/CarCYD 页共用的值缓存绘图 (TFT_eSPI 直画)
 // 原则: 静态帧只在 force 时画; 动态值带缓存, 文本/颜色不变不重画,

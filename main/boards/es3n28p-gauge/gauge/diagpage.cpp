@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // V-A.3 F4: SYSTEM DIAGNOSTICS 独立诊断页 (第 12 页, PAGE_DIAG; 二期: V-B 的第 10 页后移两位)
 // 任务书第五部分 + 审计 §7 (58 行字段核对)。
@@ -33,6 +34,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "author_mark.h"
 #include "canbus.h"
 #include "obd.h"
 #include "sensors.h"
@@ -831,6 +833,10 @@ void diagDraw() {
     tft.setTextFont(2);
     tft.setTextColor(C_TEXT, C_TEXT);  // 透明底
     tft.drawString("SYSTEM DIAGNOSTICS", 4, 1);
+    // Author attribution, title bar right side (empty area, covers no data).
+    // CJK 9px bitmap font (glyph for the signature was added to FONT_CJK_9).
+    drawCjkSpr(316 - cjkStrWidth(gaugeAuthorVisibleMark(), FONT_CJK_9), 5,
+               gaugeAuthorVisibleMark(), FONT_CJK_9, C_DIM);
     // 六区: 按表顺序绘制, 每区头只画一次
     uint8_t drawnSec = 255;
     uint8_t lineIdx[6] = {0, 0, 0, 0, 0, 0};

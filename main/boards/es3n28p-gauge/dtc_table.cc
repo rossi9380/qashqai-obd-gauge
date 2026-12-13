@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 故障码中文对照表实现（二期）
 // 严重程度：0 轻微 / 1 注意 / 2 严重 / 3 立即停车。

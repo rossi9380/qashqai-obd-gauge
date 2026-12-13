@@ -170,6 +170,10 @@ def publish(repository, manifest, assets_dir, metadata_dir, run_url, make_public
     generated = json.loads(subprocess.check_output(args, text=True))["body"]
     notes_path = metadata_dir / "release-notes.md"
     notes_path.write_text(
+        "Author: by: Douyin search Asai / by：抖音搜索啊赛 / rossi9380. "
+        "Gauge-specific work is licensed under PolyForm Noncommercial 1.0.0; "
+        "commercial use requires prior written permission "
+        "(zft93809380@gmail.com). Upstream framework remains MIT.\n\n"
         f"{manifest['firmware_count']} firmware variants for {manifest['board_count']} board directories, "
         f"built with ESP-IDF {manifest['idf_version']}.\n\n"
         f"Source: `{manifest['source_sha']}`. [Build and validation]({run_url}).\n\n"

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 自定义壁纸（二期）
 // gauge.set_wallpaper MCP 工具触发：后台任务从 URL 下载图片（仅 JPEG，

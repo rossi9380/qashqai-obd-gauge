@@ -760,6 +760,7 @@ static const uint8_t cjk_data_9[] PROGMEM = {
   0,27,223,221,225,115,248,126,47,55,0,0,58,31,239,99,231,252,32,254,
   42,0,0,38,31,223,47,242,89,60,214,104,128,0,63,212,143,231,251,249,
   252,254,215,0,0,3,63,223,175,183,195,191,195,15,128,
+  79,42,191,203,230,246,249,44,156,223,128,  // U+641C 搜 (author signature, appended)
 };
 static const CjkGlyph cjk_glyphs_9[] = {
   {0x0020, 5, 0},
@@ -1462,6 +1463,7 @@ static const CjkGlyph cjk_glyphs_9[] = {
   {0x63D2, 9, 6532},
   {0x63E1, 9, 14536},
   {0x63F4, 9, 6543},
+  {0x641C, 9, 15075},  // 搜
   {0x642C, 9, 6554},
   {0x6444, 9, 6565},
   {0x6458, 9, 14547},
@@ -2192,7 +2194,7 @@ static const CjkGlyph cjk_glyphs_9[] = {
   {0xFF1B, 9, 13649},
   {0xFF5E, 9, 14277},
 };
-static const CjkFont FONT_CJK_9 = {9, 1429, cjk_glyphs_9, cjk_data_9};
+static const CjkFont FONT_CJK_9 = {9, 1430, cjk_glyphs_9, cjk_data_9};
 
 static const uint8_t cjk_data_12[] PROGMEM = {
   0,0,0,0,0,0,0,0,0,0,6,24,97,134,8,1,134,0,0,6,

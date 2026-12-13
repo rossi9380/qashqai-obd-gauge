@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // V-B 四页实现 (见 vbpages.h 头注释: 视觉依据 / 不闪原则 / 数据铁律)。
 // 只读 g_vd / g_bc / g_persist 与 obdPid* 访问器; 不改任何全局量,

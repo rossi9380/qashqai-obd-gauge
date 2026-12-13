@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // OBD (TWAI) + UDS 0x22 + DTC + CAN 监听模式
 // 板子: ES3N28P, CAN 模块 TX=IO14 / RX=IO21

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // GT7 3 套主题移植 (TFT_eSPI 直画重写, 不用 LovyanGFX/GT7 原源码)
 // 源项目 caa1211/esp32-gt7-dashboard (MIT), 主题: GT3/Retro/

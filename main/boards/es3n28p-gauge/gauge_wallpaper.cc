@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 自定义壁纸实现（二期）
 // 流程：esp_http_client 下载整图到 PSRAM（上限 2MB）→ esp_new_jpeg 解码

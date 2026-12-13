@@ -200,11 +200,11 @@ int main(int argc, char** argv) {
   CHECK(contains(bridgeCc, "wakeEntry_"), "wakeEntry flag");
   CHECK(contains(bridgeCc, "if (!wakeEntry_) return;"), "idle return gated on wake entry");
   CHECK(contains(bridgeCc, "wakeEntry_ = true;"), "WakeXiaozhi sets wake entry");
-  // 字库: 11 缺字已补 + 总数 1429 (公开版删一字)
+  // 字库: 11 缺字已补 + 总数 1430 (公开版删一字, 作者署名补「搜」一字)
   const char* needHex[] = {"0x4ECA", "0x5385", "0x6674", "0x6E7F", "0x826F", "0x8D27",
                            "0x9634", "0x96E8", "0x96EA", "0x96F7", "0x96FE"};
   for (auto h : needHex) CHECK(contains(fontH, h), "font has new glyph");
-  CHECK(contains(fontH, "FONT_CJK_9 = {9, 1429,"), "font count 1429 (public: one glyph removed)");
+  CHECK(contains(fontH, "FONT_CJK_9 = {9, 1430,"), "font count 1430 (public: one glyph removed, author signature glyph added)");
   // 猫图: 11 姿势全在 assets.h, 尺寸 fit 100×105 猫框
   const char* cats[] = {"IMG_CAT_DEFAULT", "IMG_CAT_LISTEN", "IMG_CAT_TALK",
     "IMG_CAT_STRETCH", "IMG_CAT_HOT", "IMG_CAT_COLD", "IMG_CAT_RAIN",

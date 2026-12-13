@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 小智显示层（二期）
 // GaugeDisplay : public Display —— 小智核心只通过 Display 接口写状态，

@@ -1,22 +1,99 @@
-MIT License
+Qashqai OBD Gauge — dual licensing / 双许可说明
+==================================================
 
-Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd.
-Copyright (c) 2025 Project Contributors
+Author / 作者: 抖音搜索啊赛 (Douyin search Asai) / rossi9380
+Project / 项目: https://github.com/rossi9380/qashqai-obd-gauge
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Required Notice: Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 (https://github.com/rossi9380/qashqai-obd-gauge)
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This repository contains work under two different licenses.
+Please read the boundary below before using, copying, modifying,
+or redistributing any part of it.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+本仓库包含两种不同许可下的工作。使用、复制、修改或再分发
+任何部分之前，请先看清下面的边界。
+
+1. Gauge-specific work — PolyForm Noncommercial 1.0.0
+   仪表自有部分 —— PolyForm Noncommercial 1.0.0
+--------------------------------------------------
+Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380.
+
+The following project-specific work is licensed under the
+PolyForm Noncommercial License 1.0.0
+(full text: LICENSE-PolyForm-Noncommercial):
+
+  - main/boards/es3n28p-gauge/  (gauge firmware, pages, CAN/OBD
+    decoding, board integration; except third-party/generated
+    font and asset data noted in item 3)
+  - case/                       (enclosure design / STL)
+  - docs/                       (documentation, wiring diagrams,
+    screenshots)
+  - README.md, README_EN.md, MANUAL.md, MANUAL_EN.md,
+    BOM.md, BOM_EN.md
+  - gauge-specific host tests under tests/
+
+In plain words: personal, hobby, research, and other
+noncommercial use is free. Commercial use — including selling
+devices, kits, or services based on this work — is NOT
+permitted under this license and requires prior written
+permission from the author (抖音搜索啊赛 / Douyin search Asai / rossi9380). Contact: zft93809380@gmail.com, via GitHub
+https://github.com/rossi9380, or open an issue in this
+repository. Redistribution must keep this notice, the
+Required Notice line above, and the license terms.
+
+说人话：个人、爱好、研究等非商业使用免费。商业使用
+（包括卖整机、套件，或基于本项目提供收费服务）不在本
+许可范围内，必须事先取得作者（抖音搜索啊赛 / Douyin search Asai / rossi9380）的书面同意。
+商用授权联系：zft93809380@gmail.com，或 GitHub
+https://github.com/rossi9380 ，或在本仓库开 issue。再分发时必须保留本说明、上面的
+Required Notice 行和许可条款。
+
+2. Upstream framework — MIT
+   上游框架 —— MIT
+--------------------------------------------------
+This project is a fork built on the upstream
+xiaozhi-esp32 voice-assistant framework
+(https://github.com/78/xiaozhi-esp32). All upstream code —
+everything outside the gauge-specific work listed above,
+including main/ (outside main/boards/es3n28p-gauge/),
+components, and build scripts derived from upstream —
+remains under its original MIT License
+(full text: LICENSE-MIT):
+
+  Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd.
+  Copyright (c) 2025 Project Contributors
+
+Nothing in this file relicenses upstream MIT code, and no
+claim is made over upstream copyright.
+
+本项目基于上游 xiaozhi-esp32 语音助手框架
+（https://github.com/78/xiaozhi-esp32）。上游代码——
+上面仪表自有部分之外的全部内容，包括 main/（
+main/boards/es3n28p-gauge/ 之外）、组件和源自上游的
+构建脚本——保持其原 MIT 许可（全文：LICENSE-MIT）。
+本文件不改变上游 MIT 代码的许可，也不主张上游版权。
+
+3. Third-party and generated assets
+   第三方与生成素材
+--------------------------------------------------
+Bundled fonts, generated bitmap/asset headers, audio samples,
+and managed components keep their own respective licenses
+and notices where present. They are not relicensed by
+items 1 or 2.
+
+随附字体、生成的位图/素材头文件、音频样本和托管组件
+保持其各自的许可与声明（如有），不被第 1、2 项重新许可。
+
+4. Earlier releases
+   早期版本
+--------------------------------------------------
+Releases up to and including v2.5.5 were published under
+the MIT License as a whole. That grant cannot be revoked
+for copies already obtained. The dual licensing above
+applies from the first release after v2.5.5 onward.
+
+v2.5.5 及以前的版本整体以 MIT 许可发布，已取得的副本
+其授权不可撤销。上面的双许可自 v2.5.5 之后的首个
+版本起生效。
+
+See also: NOTICE

@@ -1,5 +1,7 @@
 # 逍客 OBD 仪表 · 使用手册
 
+作者：by：抖音搜索啊赛 · by: Douyin search Asai · rossi9380 ｜ 非商业许可，商用联系 zft93809380@gmail.com
+
 > 面向拿到这个项目、想自己做一台的人：买什么、怎么接线、怎么编译烧录、每一页怎么用、WiFi 怎么配、故障码怎么清。
 > [Manual (EN)](MANUAL_EN.md) · [README](README.md) · [物料清单](BOM.md) · [BOM (EN)](BOM_EN.md)
 
@@ -246,6 +248,7 @@ WiFi 只用来联网（天气、语音、OTA）。不联网时仪表本身照常
 - **唤醒词没反应**：先确认 `generated_assets.bin` 烧了（0x810000）；再确认 WiFi 已连（小智页顶栏显示在线）。长按 1 秒手动唤醒不依赖唤醒模型，可先用它确认语音通路。
 - **启动瞬间重启一次**：启动电机拉低电压所致，无电容保持，属正常现象；着车后应稳定。
 - **屏上残留/偏淡**：先发 `FULLFLUSH` 强制刷新；仍有问题请拍照对照 `docs/screenshots/` 的回归帧确认是显示问题还是数据问题。
+- **表盘上那只猫的鼻涕泡**：通电未启动时人物打瞌睡、鼻涕泡随呼吸涨缩，这是故意留的彩蛋，不是显示故障；转速一上来它就醒了。
 - **烧录后串口无输出**：板子 Type-C 口是 USB CDC 串口；确认驱动已装、波特率 115200；重开串口仍无输出时按一下复位键（黑色 RESET 键，USB-C 左侧）。
 
 ---
@@ -264,3 +267,9 @@ WiFi 只用来联网（天气、语音、OTA）。不联网时仪表本身照常
 | [docs/车载小智功能清单.md](docs/车载小智功能清单.md) | 功能清单（含二期规划） |
 | [docs/实现清单-v1.0.md](docs/实现清单-v1.0.md) | 一期实现清单 |
 | [docs/待下单核对表.md](docs/待下单核对表.md) | 下单前核对表 |
+
+---
+
+## 作者与许可
+
+作者：**by：抖音搜索啊赛 / by: Douyin search Asai / rossi9380**（https://github.com/rossi9380）。仪表自有部分（固件、页面、CAN/OBD、外壳、文档、截图）为 PolyForm Noncommercial 1.0.0：非商业使用免费，商业使用须事先取得作者书面同意（GitHub 或本仓库 issue）。上游 xiaozhi-esp32 框架保持原 MIT 许可。详见仓库根目录 `LICENSE`、`LICENSE-PolyForm-Noncommercial`、`LICENSE-MIT` 与 `NOTICE`。v2.5.5 及以前版本整体为 MIT、不可撤销。

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // TFT_eSPI 兼容垫片实现（二期合一固件）
 // 底层：esp_lcd（ILI9341，SPI2 40MHz，LCDWiki 同款面板与初始化序列）

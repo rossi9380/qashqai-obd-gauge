@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // V-A.3 F4: SYSTEM DIAGNOSTICS 独立诊断页 (第 12 页, PAGE_DIAG)
 // 任务书第五部分 + 审计 §7 (58 行字段核对)。

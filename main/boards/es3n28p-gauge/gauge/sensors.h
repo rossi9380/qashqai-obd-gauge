@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // GPS (ATGM336H, UART0 IO43/IO44, 9600 NMEA) + DS18B20 (IO2)
 // ============================================================

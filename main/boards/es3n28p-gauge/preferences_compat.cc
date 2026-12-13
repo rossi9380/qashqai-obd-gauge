@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // Preferences 兼容垫片实现（NVS）
 // 编码与 Arduino-ESP32 2.0.17 Preferences.cpp 逐项一致：

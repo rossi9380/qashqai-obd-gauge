@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 小智显示层实现（二期）
 // 只写桥的共享状态，不画图。状态文本按 Lang::Strings 常量映射为聊天状态。

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 板子背面 WS2812B RGB 灯联动（2026-12-02 用户定）
 // 硬件：LCDWiki ES3N28P 板载 WS2812B，数据脚 GPIO42（已核对厂商规格书与三份独立资料，

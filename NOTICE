@@ -1,0 +1,24 @@
+Qashqai OBD Gauge
+https://github.com/rossi9380/qashqai-obd-gauge
+
+Required Notice: Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 (https://github.com/rossi9380/qashqai-obd-gauge)
+
+Author: 抖音搜索啊赛 (Douyin search Asai) / rossi9380
+Signature: by：抖音搜索啊赛 / by: Douyin search Asai / rossi9380
+
+The gauge firmware, pages, CAN/OBD decoding, enclosure design,
+documentation, and screenshots in this project are the work of
+抖音搜索啊赛 (Douyin search Asai) / rossi9380 and are licensed under the PolyForm Noncommercial
+License 1.0.0 (see LICENSE and LICENSE-PolyForm-Noncommercial).
+Personal and other noncommercial use is free; commercial use
+requires prior written permission from the author (抖音搜索啊赛 / Douyin search Asai / rossi9380)
+(commercial licensing: zft93809380@gmail.com; GitHub:
+https://github.com/rossi9380, or open an issue in this
+repository).
+
+This product includes software developed as part of the
+upstream xiaozhi-esp32 project
+(https://github.com/78/xiaozhi-esp32), licensed under the
+MIT License (see LICENSE-MIT):
+Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd.
+Copyright (c) 2025 Project Contributors

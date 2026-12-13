@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 报警与提示音 (B13 二期版 + 2026-12-08 切页音效/转速报警)
 // 规则：

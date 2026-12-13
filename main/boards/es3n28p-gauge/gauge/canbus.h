@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // CAN 广播帧解码 (opendbc X-Trail 2017 DBC, MIT)
 // 逍客 J11 与 X-Trail T32 / 美版 Rogue 同平台, 同一套 DBC

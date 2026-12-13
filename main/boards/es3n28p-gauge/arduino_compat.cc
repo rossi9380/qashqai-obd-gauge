@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // Arduino 兼容垫片实现（只供 es3n28p-gauge 板的仪表代码使用）
 // Serial：USB CDC 控制台；Serial0：GPS UART0；旧 LEDC API；attachInterrupt。

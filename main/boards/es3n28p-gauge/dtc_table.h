@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // 故障码中文对照表（二期）
 // 供语音故障码讲解（MCP 工具 gauge.explain_dtc）与行车日志（obdDtcDesc）共用。

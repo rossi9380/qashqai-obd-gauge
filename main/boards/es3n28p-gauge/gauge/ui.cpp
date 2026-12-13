@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // ui.cpp (1/4): 颜色、CJK 位图字、RLE 图片、绘图基础
 // 注意: 颜色宏 C_GOLD/C_AMBER/C_DIM/C_PANEL/C_GREEN/C_RED/C_ORANGE

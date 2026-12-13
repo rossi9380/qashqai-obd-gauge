@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // Arduino.h —— 二期合一固件的 Arduino 兼容垫片
 // 让阶段 5 仪表源码（Arduino 2.0.17 / IDF 4.4.7）在 IDF 6.1 下编译，

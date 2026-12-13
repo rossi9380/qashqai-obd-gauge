@@ -1,3 +1,4 @@
+// Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // ES3N28P Qashqai OBD Gauge + XiaoZhi（二期合一板）
 // WifiBoard 子类：ES8311 音频 + GaugeDisplay（不走 LVGL）+ 仪表任务。
