@@ -833,10 +833,7 @@ void diagDraw() {
     tft.setTextFont(2);
     tft.setTextColor(C_TEXT, C_TEXT);  // 透明底
     tft.drawString("SYSTEM DIAGNOSTICS", 4, 1);
-    // Author attribution, title bar right side (empty area, covers no data).
-    // CJK 9px bitmap font (glyph for the signature was added to FONT_CJK_9).
-    drawCjkSpr(316 - cjkStrWidth(gaugeAuthorVisibleMark(), FONT_CJK_9), 5,
-               gaugeAuthorVisibleMark(), FONT_CJK_9, C_DIM);
+    (void)gaugeAuthorVisibleMark();  // keep embedded author mark linked; not displayed
     // 六区: 按表顺序绘制, 每区头只画一次
     uint8_t drawnSec = 255;
     uint8_t lineIdx[6] = {0, 0, 0, 0, 0, 0};

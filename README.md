@@ -117,7 +117,7 @@
 
 ## 许可与致谢
 
-作者：**by：抖音搜索啊赛 / by: Douyin search Asai / rossi9380**（https://github.com/rossi9380）。仪表固件、页面、CAN/OBD、外壳与文档为作者自有工作，固件诊断页标题栏亦有作者署名。
+作者：**by：抖音搜索啊赛 / by: Douyin search Asai / rossi9380**（https://github.com/rossi9380）。仪表固件、页面、CAN/OBD、外壳与文档为作者自有工作，固件正常使用界面不显示署名。
 
 双许可（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）：
 

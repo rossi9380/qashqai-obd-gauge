@@ -117,7 +117,7 @@ If this project helps you, a coffee for the author is welcome (WeChat Pay / Alip
 
 ## License & Credits
 
-Author: **by: Douyin search Asai / by：抖音搜索啊赛 / rossi9380** (https://github.com/rossi9380). The gauge firmware, pages, CAN/OBD decoding, case, and documentation are the author's own work; the firmware diagnostics page also carries the author attribution in its title bar.
+Author: **by: Douyin search Asai / by：抖音搜索啊赛 / rossi9380** (https://github.com/rossi9380). The gauge firmware, pages, CAN/OBD decoding, case, and documentation are the author's own work; the firmware UI shows no attribution in normal use.
 
 Dual licensing (see [LICENSE](LICENSE) and [NOTICE](NOTICE)):
 
