@@ -27,10 +27,11 @@ void uiNextPage();
 void uiForceRedraw();
 void uiSetSelfTest(bool on);
 bool uiSelfTestActive();
-void uiShowFarewell();    // 熄火告别 5 秒
+void uiShowFarewell();    // 熄火告别 8 秒 (fix21)
 bool uiFarewellActive();
 void uiCancelFarewell();  // 取消告别屏 (启动/熄火边沿调, 清 s_farewell, P1-21)
 void uiSetBrightness(uint8_t v);  // 背光目标 0-255 (IO45 PWM)
+void uiBacklightOffNow();         // fix23: 立即关背光 (深度休眠睡前, 不走渐变)
 void uiSampleHistory();   // 每 100ms 采一次曲线历史 (main 调)
 
 // P2-24 (分支 a): 监听页原始帧环喂入 (定义在 ui.cpp; obd.cpp canListenTask 收帧后调)。
@@ -51,6 +52,9 @@ void lunarStr(int y, int m, int d, char* out, size_t n);  // "农历十月初六
 float sunsetHour(float lat, float lon, int y, int m, int d, float tz);  // 日落小时 (如 18.03); 极昼夜 -1
 // 告警横幅 (水温过高/电压过低/新增故障码, 短按任一键确认消除)
 void uiShowAlert(const char* txt, uint16_t color);
+// fix22: 手动横幅保持期 (清码确认/结果)。checkAlerts 无条件时不清手动横幅,
+// 到期自动消; 真告警条件出现时覆盖。默认 uiShowAlert 保持 6 秒。
+void uiShowAlertHold(const char* txt, uint16_t color, uint32_t holdMs);
 bool uiAlertActive();
 void uiAlertAck();
 void uiDrawBanners();     // 画横幅 (告警 > 暖车)

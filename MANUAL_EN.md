@@ -234,7 +234,9 @@ Known issues (verified vs unverified, kept separate):
 
 - **This version still needs on-car verification**: the redesign (King long-strip pure black, GT3 circular-dot RPM bar, new Simple/GPS layouts) is flashed with read-back verified and bench SHOT frames checked, but has not completed a road test. The previous version was verified at idle on the real car (OBD readings, CAN listening, gear 0x41F and door 0x454 decoding, turn-signal display).
 - **GPS fix**: module and NMEA work, but the antenna must move outside the case, ceramic side horizontal to the sky, several minutes in the open. Inside the case/car it may never fix.
-- **Occasional reboot after power-on**: may restart once or a few times in the first seconds, then run stably. Known, not yet fixed; let it settle — the board is not broken.
+- **Boot reboot fixed (bench-verified)**: wake engine prebuilt before networking with heap gate + backoff; 12 cold boots, zero restarts. In-car long-term observation pending.
+- **Deep sleep**: sleeps 5 min after engine-off; door/button/timer wake implemented, in-car wake not yet verified.
+- **Shutdown summary** appears ~3 s after engine-off for 8 s. Clock is GPS/network dual-source. Stored DTCs with MIL off are labelled as stored codes. Long-press DTC clear asks for on-screen confirmation first.
 - **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky (Diag page shows USB counters); does not affect in-car use. Reopen the port or reset and retry.
 - **Voice needs network, not fully road-tested**: wake/conversation/voice tools are wired in code but depend on a XiaoZhi server + in-car WiFi and have not had a full on-car acceptance test. Offline, gauge and local alarms still work.
 - **Home card unconfigured**: shows "Not configured" by default; controlling home lights etc. is not implemented.

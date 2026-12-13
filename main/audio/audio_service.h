@@ -134,6 +134,12 @@ public:
     bool IsAfeWakeWord();
 
     void EnableWakeWordDetection(bool enable);
+    // fix22 (Abort A): build the audio engine (MultiNet FST + AFE) early,
+    // before the network stack starts allocating internal SRAM, so the FST
+    // transient peak does not collide with WiFi/TLS activation. Does not
+    // enable wake-word detection; that stays state-driven. On failure a
+    // bounded backoff retry is scheduled (see InitializeAudioEngine).
+    bool PreinitializeAudioEngine();
     void ReleaseWakeWordResources();
     void EnableVoiceProcessing(bool enable);
     void EnableAudioTesting(bool enable);
@@ -198,6 +204,14 @@ private:
     FixedQueue<uint32_t, MAX_TIMESTAMPS_IN_QUEUE> timestamp_queue_;
 
     bool audio_engine_initialized_ = false;
+    // fix22 (Abort A): engine init may run on the main task (state changes,
+    // preinit) or on the backoff-retry task; the mutex serializes it and
+    // try_lock keeps the main loop from blocking behind a retry attempt.
+    std::mutex engine_init_mutex_;
+    std::atomic<bool> wake_word_desired_{false};
+    std::atomic<bool> engine_retry_scheduled_{false};
+    std::atomic<int> engine_retry_delay_ms_{0};
+    int engine_init_failures_ = 0;  // guarded by engine_init_mutex_
     bool voice_detected_ = false;
 #if CONFIG_USE_DEVICE_AEC
     bool device_aec_enabled_ = true;
@@ -216,6 +230,7 @@ private:
     void OpusCodecTask();
     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
     bool InitializeAudioEngine();
+    void ScheduleEngineInitRetry();
     void SetDecodeSampleRate(int sample_rate, int frame_duration);
     void CheckAndUpdateAudioPowerState();
     bool IsPlaybackDrainedLocked() const;

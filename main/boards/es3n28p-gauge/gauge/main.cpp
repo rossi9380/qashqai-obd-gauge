@@ -26,11 +26,16 @@
 #include "rgbled.h"  // 背面 WS2812B RGB 灯联动
 #include "gauge_bridge.h"  // 二期桥
 #include "netfetch.h"  // 32 号报告: 联网取数任务 (天气 + 家里卡)
+#include "clocksrc.h"  // fix21b: GPS/网络统一时钟
+#include "deepsleep.h"  // fix23: 深度休眠 (熄火后睡, 按钮/CAN/定时唤醒)
+#include "canbus.h"     // fix23: canbusLastFrameMs 活动判定
+#include <sys/time.h>  // settimeofday 校准系统时钟
 #include "heap_probe.h"  // B-14 临时测试打点（测试用，用后删除）
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <esp_log.h>     // SHOT 传输期间 esp_log_level_set 屏蔽 ESP_LOG
+#include <esp_log.h>
+#include <esp_task_wdt.h>  // fix22 gauge任务看门狗     // SHOT 传输期间 esp_log_level_set 屏蔽 ESP_LOG
 #include <ssid_manager.h>  // P2：WIFISAVE 命令保存 WiFi 凭据到 NVS
 #include "audio.h"   // ES8311 暖车报警喇叭 (B13, 2026-12-05 数据审计修)
 
@@ -38,6 +43,7 @@
 // 创建时由 gaugeStartTask() 回填（原传 nullptr，见 07-q6-q9-evidence.md §8.1）。
 TaskHandle_t g_heapGaugeTaskHandle = nullptr;
 
+static uint32_t s_lastSerialCmdMs = 0;  // fix23: 串口命令活动 (推迟休眠)
 void doClearDtc();  // 三重保险清码 (定义在下)
 static const char* dtcNoCodeMsg();  // B9 三态文案 (定义见派生量段)
 static BirthdaySaveStatus applyBirthday(uint8_t m, uint8_t d);  // A11/W3 生日写入回滚 (定义见派生量段)
@@ -68,6 +74,7 @@ static void printHelp() {
   Serial.println("[CMD] GPSRAW [秒]   限时转发原始 NMEA (默认 30 秒, 上限 120; GPSRAW 0 关闭)");
   Serial.println("[CMD] USBPROBE      发一行带序号/时间戳的探针 (R-03 诊断)");
   Serial.println("[CMD] USBSTAT       打印 USB TX/RX 诊断统计快照 (R-03 诊断)");
+  Serial.println("[CMD] SLEEP [秒]    强制深度休眠 (默认30分定时唤醒; NOSLEEP 禁用自动睡; SLEEPSTAT 状态)");
   Serial.println("[CMD] HELP          本列表");
 }
 
@@ -817,6 +824,7 @@ static void serialTask() {
   if (!s_cmdLineQueue) return;
   char line[64];
   while (xQueueReceive(s_cmdLineQueue, line, 0) == pdTRUE) {
+      s_lastSerialCmdMs = millis();  // fix23: 串口活动推迟自动休眠
       if (!strncasecmp(line, "PAGE ", 5)) {
         int p = atoi(line + 5);
         if (p >= 0 && p < PAGE_COUNT) {
@@ -943,6 +951,23 @@ static void serialTask() {
         doUsbProbe();
       } else if (!strcasecmp(line, "USBSTAT")) {
         doUsbStat();
+      } else if (!strncasecmp(line, "SLEEP", 5) &&
+                 (line[5] == 0 || line[5] == ' ')) {
+        // fix23 台架验证/手动睡: SLEEP [定时唤醒秒数] (默认 1800)。
+        // 睡前存页/累计与自动路径同口径; 按钮/CAN/定时唤醒后重启。
+        const char* arg = line + 5;
+        while (*arg == ' ') arg++;
+        uint32_t secs = *arg ? (uint32_t)atoi(arg) : 0;
+        storeSaveTotals();
+        storeSavePage(g_page);
+        Serial.println("[CMD] 强制深度休眠 (按钮/CAN/定时唤醒)");
+        deepSleepEnter(secs);
+      } else if (!strcasecmp(line, "NOSLEEP")) {
+        deepSleepSetInhibited(!deepSleepInhibited());
+        Serial.printf("[CMD] 自动深度休眠%s (本次开机)\n",
+                      deepSleepInhibited() ? "已禁用" : "已恢复");
+      } else if (!strcasecmp(line, "SLEEPSTAT")) {
+        deepSleepPrintStat();
       } else if (!strcasecmp(line, "HELP")) {
         printHelp();
       } else {
@@ -956,21 +981,25 @@ void doClearDtc() {
   // P2-39: 监听模式拒绝 (监听只收不发, 须先 CANNORMAL 回正常模式)
   if (g_mode == MODE_CAN_LISTEN) {
     Serial.println("[DTC] 清码被拒: 监听模式, 请先 CANNORMAL 回正常模式");
+    uiShowAlert("清码被拒: 监听模式", C_AMBER);  // fix22 结果上屏
     return;
   }
   // 仅车速 0 + 熄火通电 (转速 0) 开放, 且要求 OBD 链路在线
   if (!g_vd.linked) {
     Serial.println("[DTC] 清码被拒: OBD 未连接");
+    uiShowAlert("清码被拒: OBD未连接", C_AMBER);
     return;
   }
   if (g_vd.speed > 0.5f || g_vd.rpm > 50) {
     Serial.println("[DTC] 清码被拒: 需车速 0 + 熄火通电 (当前车速/转速不为 0)");
+    uiShowAlert("清码被拒: 需熄火停车", C_AMBER);
     return;
   }
   // DTC-N6: 门控须验 PID 有效位: 车速/转速值冻结在 0 时 (PID 连续失败后
   // valid=false), 仅看原始值会误判为停车而放行行车中清码。只收紧、不放宽。
   if (!obdPidValid(P_SPEED) || !obdPidValid(P_RPM)) {
     Serial.println("[DTC] 清码被拒: 车速/转速读数无效");
+    uiShowAlert("清码被拒: 读数无效", C_AMBER);
     return;
   }
   // B9: "无故障码"三态文案 (dtcNoCodeMsg, 定义见派生量段): 成功读到 0 码 /
@@ -980,6 +1009,7 @@ void doClearDtc() {
   if (noCodeMsg) {
     Serial.print("[DTC] ");
     Serial.println(noCodeMsg);
+    uiShowAlert(noCodeMsg, C_AMBER);  // fix22
     return;
   }
   // 2026-12-10 fix1: DTC 数据新鲜度 (GPT 27 段第二轮补证)。dtcReadMs 只在
@@ -989,6 +1019,7 @@ void doClearDtc() {
   // 阈值与 GT7 故障图标 60 秒新鲜度 (gt7themes.cpp) 同口径。
   if (millis() - g_vd.dtcReadMs >= 60000) {
     Serial.println("[DTC] 清码被拒: 故障码数据过期 (>60 秒未成功重读), 请等待重读");
+    uiShowAlert("清码被拒: 数据过期等重读", C_AMBER);
     return;
   }
   // P2-39: 先快照故障码, 成功后才写日志。obdClearDtc() 成功后会复读验证
@@ -1006,8 +1037,10 @@ void doClearDtc() {
     // DTC-N11 (D2: 只改文案, 不新增 Mode 0A 读取): "清码成功"只表示复读回 0 码,
     // 不是故障根除; 永久码 (Mode 0A) 不受 Mode 04 清除, 本固件未读永久码。
     Serial.println("[DTC] 清码成功 (复读回 0 码；永久码未读)");
+    uiShowAlert("清码成功, 存码已清", 0x07E0);  // fix22 绿
   } else {
     Serial.println("[DTC] 清码失败或复读仍有码, 请检查");
+    uiShowAlert("清码失败, 复读仍有码", 0xF800);  // fix22 红
   }
 }
 
@@ -1065,27 +1098,7 @@ static const char* birthdayFailMsg(BirthdaySaveStatus st, bool clearing) {
                   : "[CMD] 生日保存失败, 旧值已保留";
 }
 
-// GPS 日期时间 -> UTC epoch 秒（审查 P2-3 用；days-from-civil 算法，不依赖时区设置）
-// 2026-12-05 B1: g_vd 存的是北京时间, 这里减 8 小时转回 UTC epoch (fallback 用时再 +8)
-static uint32_t gpsEpochNow() {
-  int y = g_vd.gpsYear, m = g_vd.gpsMon, d = g_vd.gpsDay;
-  if (y < 2000 || y > 2100 || m < 1 || m > 12) return 0;
-  // P2-43: 时间字段越界返回 0; 日期按月查天数表 (含闰年)
-  if (g_vd.gpsHour > 23 || g_vd.gpsMin > 59 || g_vd.gpsSec > 59) return 0;
-  static const uint8_t dim[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
-  int md = dim[m - 1];
-  if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) md = 29;
-  if (d < 1 || d > md) return 0;
-  int yy = m <= 2 ? y - 1 : y;
-  int era = (yy >= 0 ? yy : yy - 399) / 400;
-  unsigned yoe = (unsigned)(yy - era * 400);
-  unsigned mp = m > 2 ? (unsigned)(m - 3) : (unsigned)(m + 9);
-  unsigned doy = (153 * mp + 2) / 5 + (unsigned)d - 1;
-  unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
-  uint32_t bj = (uint32_t)(days * 86400 + g_vd.gpsHour * 3600 + g_vd.gpsMin * 60 + g_vd.gpsSec);
-  return bj >= 28800 ? bj - 28800 : 0;  // 北京时间 epoch -> UTC epoch
-}
+// fix21b: gpsEpochNow 已删, epoch 换算统一走 clocksrc (clockBeijingToUtc)。
 
 // ---------------- 派生量 (每 200ms) ----------------
 static uint32_t s_lastDerivMs = 0;
@@ -1106,15 +1119,31 @@ static uint32_t s_rpmZeroAccMs = 0; // B24: 新鲜 rpm=0 样本累计确认时�
 static uint32_t s_rpmZeroRpmMs = 0; // B24: 上次计入零转速计时的转速时间戳 (与 A2 同口径)
 static uint8_t  s_startSamples = 0; // 连续采样到 rpm>50 且新鲜的次数 (P2-40: 需连续两次)
 static uint32_t s_startRpmMs = 0;    // A2: 上次计入启动采样的转速时间戳 (防旧样本重复计数)
+// fix21 电压辅助熄火路径 (实车: 板子亮着、无结束页, 非断电, 是判定未达):
+// 熄火后 ECU 仍应答一段时间 (休眠延迟) 时 linked=true 挡住旧候选三条件,
+// 结束页拖到 ECU 休眠 + 候选 10 秒才出, 用户已下车。新增: 新鲜 rpm=0 累计
+// >=3 秒 + 车速 0/无新鲜车速 + 电压 PID 新鲜且 <13.0V (发电机停转: 运行
+// 约 14.2V、熄火约 12.6V) 低压样本累计确认 >=2 秒, 即使 linked=true 也触发
+// 熄火边沿。阈值集中在此, 实车核对后可调 (电压跌破 13.0 的速度待实车确认)。
+static constexpr float    kVoltOffMaxV = 13.0f;      // 低压门槛: 电压 < 此值算发电机停转
+static constexpr uint32_t kRpmZeroOffMs = 3000;      // 新鲜 rpm=0 累计确认时长
+static constexpr uint32_t kVoltLowConfirmMs = 2000;  // 新鲜低压样本累计确认时长
+static constexpr uint32_t kCandBadTolerateMs = 3000; // 候选闪断容忍: 条件短暂不满足 <3 秒只冻结不清零
+static uint32_t s_voltLowAccMs = 0;  // fix21: 新鲜低压样本累计确认时长 ms (只按新样本推进)
+static uint32_t s_voltLowVoltMs = 0; // fix21: 上次计入低压计时的电压时间戳
+static uint32_t s_candBadSinceMs = 0; // fix21: 候选期间 candCond 首次不满足的时刻 (0=当前满足)
 static bool s_warmDecided = false;  // P2-38: 暖车结论是否已定 (水温有效, 或 30 秒兜底)
 static uint32_t s_lastTotalsMs = 0; // P1-33: 上次行车中保存累计的时刻
 static float s_lastTotalsKm = 0;    // P1-33: 上次保存累计时的累计里程
 static uint32_t s_lastSavedEpoch = 0; // P2-44: 上次写入 NVS 的 GPS epoch (变化检测用)
 static float s_prevAccelSpeed = 0;  // P2-37: 上一周期车速 (0-100 边沿触发用)
 static bool s_wasListen = false;    // P1-35: 上一周期是否在监听模式
+static uint32_t s_bootMs = 0;       // fix23: 本次开机时刻 (深度休眠判定)
+static uint32_t s_engOffEdgeMs = 0; // fix23: 熄火边沿时刻 (0=本次开机未熄火)
 
 // 发动机启动边沿: 新一趟 (P1-21: 熄火变运转时取消告别屏)
 static void engineStartEdge(uint32_t now) {
+  s_engOffEdgeMs = 0;  // fix23: 重新运转取消休眠倒计时
   g_vd.engineStartMs = now;
   s_engState = ENG_RUNNING;
   g_vd.engineOn = true;
@@ -1141,15 +1170,18 @@ static void engineStartEdge(uint32_t now) {
   s_lastOdoMs = 0; s_lastTripKm = 0;    // P0-2: OBD 积分基准清零
   s_lastTotalsMs = now; s_lastTotalsKm = g_persist.odoKm;  // P1-33 基准
   s_offCandMs = 0; s_rpmZeroAccMs = 0; s_rpmZeroRpmMs = 0; s_startSamples = 0; s_startRpmMs = 0;
+  s_voltLowAccMs = 0; s_voltLowVoltMs = 0; s_candBadSinceMs = 0;  // fix21
   Serial.println("[TRIP] 发动机启动, 新一趟");
 }
 
-// 发动机熄火边沿: 告别屏 5 秒 + 存日志 + 存累计
+// 发动机熄火边沿: 告别屏 8 秒 (fix21: 5 秒易错过) + 存日志 + 存累计
 static void engineOffEdge(uint32_t now) {
+  s_engOffEdgeMs = now;  // fix23: 深度休眠倒计时起点 (多条件持续 5 分钟才睡)
   s_engState = ENG_OFF;
   g_vd.engineOn = false;
   g_vd.warmActive = false;
   s_offCandMs = 0; s_rpmZeroAccMs = 0; s_rpmZeroRpmMs = 0; s_startSamples = 0; s_startRpmMs = 0;
+  s_voltLowAccMs = 0; s_voltLowVoltMs = 0; s_candBadSinceMs = 0;  // fix21
   // P2-40: 行程 <5 秒直接丢弃, 不写汇总、不累计本趟油耗
   // (累计里程仍保存: odoKm 是累计表, 不是本趟作用域)
   int32_t tripMs = (int32_t)(now - g_vd.engineStartMs);
@@ -1160,9 +1192,9 @@ static void engineOffEdge(uint32_t now) {
     g_persist.totalFuelL += s_fuelAccL;  // 审查 P2-2：累计油耗按趟累加
     tripLogSummary();
   }
-  // P2-44: 熄火边沿存一次 GPS 时间 (变化才写)
-  if (g_vd.gpsTimeValid) {
-    uint32_t ep = gpsEpochNow();
+  // P2-44: 熄火边沿存一次时间 (fix21b: 统一时钟校准时存, 变化才写)
+  if (g_vd.clkValid && g_vd.clkCalibrated) {
+    uint32_t ep = g_vd.clkEpoch;
     if (ep > 0 && ep != s_lastSavedEpoch) {
       s_lastSavedEpoch = ep;
       s_lastGpsSaveMs = now;
@@ -1177,11 +1209,20 @@ static void engineOffEdge(uint32_t now) {
 
 // P1-32 熄火检测状态机 (derivedTask 每 200ms 调一次)
 // 局限 (冻结清单已承认): 本板无独立点火信号, 仅凭通信中断无法 100% 区分
-// "发动机熄火" 与 "通信断开"; 本设计把误触发窗口收窄到"转速/车速/链路
+// "发动机熄火" 与 "通信断开"; 旧路径把误触发窗口收窄到"转速/车速/链路
 // 三条件同时成立且持续 10 秒"才触发熄火边沿, 残余风险已记录, 不宣称彻底消除。
-// 注意: 钥匙 ON、发动机 off 但 ECU 仍应答时, 链路不断, 不进候选、不触发熄火
-// 边沿 (本趟延续到下次钥匙 OFF 后链路丢失才结算; 启停车辆红灯自动停机同理
-// 不会误拆行程, 见汇报)。
+// fix21 (实车: 板子亮着、无结束页, 非断电, 判定未达): 钥匙 OFF 后 ECU 仍
+// 应答一段时间 (休眠延迟) 时 linked=true 挡住旧候选, 结束页拖到 ECU 休眠
+// +10 秒才出, 用户已下车; ECU 睡得快时又能显示, 故"有时候不显示"。
+// 新增电压辅助路径 (见 kVoltOffMaxV 处): 新鲜 rpm=0 累计 >=3 秒 + 车速
+// 0/无新鲜车速 + 电压 PID 新鲜且 <13.0V 低压累计 >=2 秒, 即使 linked=true
+// 也触发。防误判: 红灯怠速 rpm>0 不触发; 滑行熄火车速>0 不触发; 电压无效/
+// 陈旧不走此路, 回落旧链路丢失路径 (ECU 休眠后电压无效, 旧路径仍能触发,
+// 只是慢); 启动马达瞬间 rpm>50 清 rpmZero 累计并走启动边沿。钥匙 ON、
+// 发动机 off 长时间停车会触发结束页并结算 (用户要的结束页); 之后再启动走
+// engineStartEdge 新一趟, ENG_OFF 后不重复触发/结算。候选闪断容忍: 候选
+// 期间 candCond 短暂不满足 (<3 秒) 只冻结候选时钟不清零, 持续 >=3 秒才回
+// RUNNING; 链路恢复且 rpm>50 仍立即撤销。
 static void engineStateTask(uint32_t now) {
   uint32_t lastRpmOk = obdLastRpmOkMs();
   uint32_t lastSpdOk = obdLastSpeedOkMs();
@@ -1214,6 +1255,32 @@ static void engineStateTask(uint32_t now) {
   // else (样本陈旧): 冻结, 保持累计值与锚点
   bool rpmZero2s = (s_rpmZeroAccMs >= 2000);
 
+  // fix21 电压低压去抖 (与 B24 同口径): 只按时间戳推进过的新鲜低压样本
+  // 累计确认时长。电压 PID 轮询间隔 500ms, 健康样本间隔约 500-1000ms;
+  // 间隔 >2000ms 视为证据链断裂, 缺口不计入、只重定锚点 (冻结不清零)。
+  // 新鲜高压样本 (>=13.0V, 发电机在转) 推翻证据, 清零。电压无效但样本
+  // 仍新 (linked 闪断/failCnt) 时冻结; 样本陈旧 >=3 秒 (ECU 已休眠) 证据
+  // 过期清零, 不走新路、回落旧链路丢失路径。
+  uint32_t lastVoltOk = obdPidLastOkMs(P_VOLT);
+  bool voltFresh = obdPidValid(P_VOLT) && (lastVoltOk != 0) &&
+                   ((int32_t)(now - lastVoltOk) < 3000);
+  if (voltFresh && g_vd.voltage < kVoltOffMaxV) {
+    if (lastVoltOk != s_voltLowVoltMs) {
+      if (s_voltLowVoltMs != 0) {
+        uint32_t gap = lastVoltOk - s_voltLowVoltMs;
+        if (gap <= 2000) s_voltLowAccMs += gap;  // 健康节律: 计入该段
+        // else: 节律断裂: 缺口不计入, 只重定锚点 (冻结, 不清零)
+      }
+      s_voltLowVoltMs = lastVoltOk;
+    }
+    // else: 同一份旧样本重复进循环: 计时冻结, 不累计不清零
+  } else if (voltFresh) {
+    s_voltLowAccMs = 0; s_voltLowVoltMs = 0;  // 新鲜电压 >=13.0V: 证据被推翻, 清零
+  } else if (lastVoltOk == 0 || (int32_t)(now - lastVoltOk) >= 3000) {
+    s_voltLowAccMs = 0; s_voltLowVoltMs = 0;  // 电压证据过期 (ECU 休眠): 清零, 回落旧路径
+  }
+  // else (电压无效但样本仍新): 冻结, 保持累计值与锚点
+
   // 候选三条件 (须同时成立):
   // (a) 转速 >5 秒未成功更新, 或转速成功读到 0 持续 2 秒
   // (b) 车速 >5 秒未成功更新, 或车速为 0
@@ -1222,6 +1289,20 @@ static void engineStateTask(uint32_t now) {
   bool spdGone = (lastSpdOk == 0) || ((int32_t)(now - lastSpdOk) >= 5000) ||
                  (spdFresh && g_vd.speed < 1.0f);
   bool candCond = rpmGone && spdGone && !g_vd.linked;
+
+  // fix21 电压辅助熄火: ECU 仍应答 (linked=true) 也触发。ENG_OFF 不触发
+  // (已结算不重复; 开机钥匙 ON 未启动也不弹结束页)。RUNNING/CANDIDATE
+  // 均可触发 (候选期间链路恢复但 rpm=0+低压 = 真熄火, 不等候选时钟)。
+  bool voltOffCond = (s_rpmZeroAccMs >= kRpmZeroOffMs) && spdGone &&
+                     voltFresh && g_vd.voltage < kVoltOffMaxV &&
+                     (s_voltLowAccMs >= kVoltLowConfirmMs);
+  if (s_engState != ENG_OFF && voltOffCond) {
+    Serial.printf("[TRIP] 电压辅助熄火 (rpm0 %lums, 电压 %.1fV 低压 %lums, linked=%d)\n",
+                  (unsigned long)s_rpmZeroAccMs, g_vd.voltage,
+                  (unsigned long)s_voltLowAccMs, (int)g_vd.linked);
+    engineOffEdge(now);
+    return;
+  }
 
   if (s_engState == ENG_OFF) {
     // P2-40 启动确认: 连续两次采样 rpm>50 (且新鲜) 才启动
@@ -1244,6 +1325,7 @@ static void engineStateTask(uint32_t now) {
     if (candCond) {
       s_engState = ENG_CANDIDATE;
       s_offCandMs = now;
+      s_candBadSinceMs = 0;
       g_vd.engineOn = false;  // 候选期间暂停积分 (值已冻结, 不再可信)
       Serial.println("[TRIP] 熄火候选 (转速/车速/链路同时丢失)");
     }
@@ -1251,24 +1333,40 @@ static void engineStateTask(uint32_t now) {
   }
 
   // ENG_CANDIDATE
-  // 恢复撤销: 候选期间链路恢复且转速成功读到 >50
+  // 恢复撤销: 候选期间链路恢复且转速成功读到 >50 (fix21: 仍立即撤销,
+  // 不走下面的闪断容忍)
   if (g_vd.linked && rpmFresh && g_vd.rpm > 50) {
     s_engState = ENG_RUNNING;
     g_vd.engineOn = true;
     s_offCandMs = 0;
+    s_candBadSinceMs = 0;
     Serial.println("[TRIP] 熄火候选撤销，链路恢复");
     return;
   }
-  // 候选持续 10 秒仍满足条件 -> 熄火边沿
-  if (candCond && (int32_t)(now - s_offCandMs) >= 10000) {
-    engineOffEdge(now);
+  if (candCond) {
+    // fix21 闪断容忍: 条件恢复满足时把闪断时长从候选时钟里扣除 (冻结
+    // 期间不计入 10 秒), 候选进度保留不清零。旧逻辑闪断一拍即回
+    // RUNNING 重计, 任意 CAN 帧使 linked 闪回即可把结束页无限推迟。
+    if (s_candBadSinceMs != 0) {
+      s_offCandMs += (now - s_candBadSinceMs);
+      s_candBadSinceMs = 0;
+    }
+    // 候选满足条件累计 10 秒 -> 熄火边沿
+    if ((int32_t)(now - s_offCandMs) >= 10000) {
+      engineOffEdge(now);
+      return;
+    }
     return;
   }
-  // 候选期间条件不再满足 (未达撤销标准): 回 RUNNING, 不触发熄火边沿
-  if (!candCond) {
+  // candCond 不满足 (未达撤销标准): fix21 先冻结容忍 <3 秒, 持续不满足
+  // >=3 秒才回 RUNNING 重计 (真恢复但 rpm 样本未跟上的情形最终仍撤销)。
+  if (s_candBadSinceMs == 0) s_candBadSinceMs = now;
+  if ((int32_t)(now - s_candBadSinceMs) >= (int32_t)kCandBadTolerateMs) {
     s_engState = ENG_RUNNING;
     g_vd.engineOn = true;
     s_offCandMs = 0;
+    s_candBadSinceMs = 0;
+    Serial.println("[TRIP] 熄火候选撤销，条件持续不满足");
   }
 }
 
@@ -1282,14 +1380,16 @@ static void engineStateTask(uint32_t now) {
 // engineOffEdge, 发动机仍在运转也会误触发告别 + 结算拆趟 (绕过正常 10 秒候选)。
 // 改为进熄火候选 (engineOn=false 暂停积分, 与 engineStateTask 进候选一致),
 // 交给 engineStateTask 裁决, 但出监听后未必完整执行 10 秒确认: 置候选后同一轮
-// derivedTask 内 engineStateTask (本文件 :472 调 listenExitReeval、:479 调
-// engineStateTask) 立即按当前链路/转速重估 candCond——若 ECU 链路迅速恢复
-// (linked=true) 而 RPM 新鲜度尚未恢复, candCond 为假, 候选在同一轮执行中即撤销
-// 回 RUNNING; 只有三条件持续成立满 10 秒才走到熄火边沿; 钥匙 ON 且 ECU 应答时
-// 发动机熄火边沿可能不触发。候选时钟从出监听时刻重计 (监听期间无证据积累,
-// 只延后不提前)。
+// derivedTask 内 engineStateTask 立即按当前链路/转速重估 candCond——若 ECU
+// 链路迅速恢复 (linked=true) 而 RPM 新鲜度尚未恢复, candCond 为假,
+// fix21 闪断容忍下候选先冻结 <3 秒: 期间 rpm 新鲜 >50 立即撤销回 RUNNING,
+// 持续不满足 >=3 秒也回 RUNNING; 只有三条件累计成立满 10 秒才走到熄火
+// 边沿; 钥匙 ON 且 ECU 应答时走 fix21 电压辅助路径 (rpm=0 累计 3 秒 +
+// 低压确认) 触发, 不再依赖链路丢失。候选时钟从出监听时刻重计 (监听期间
+// 无证据积累, 只延后不提前); 电压低压累计同样清零不拼接。
 static void listenExitReeval(uint32_t now) {
   s_offCandMs = 0; s_rpmZeroAccMs = 0; s_rpmZeroRpmMs = 0; s_startSamples = 0; s_startRpmMs = 0;
+  s_voltLowAccMs = 0; s_voltLowVoltMs = 0; s_candBadSinceMs = 0;  // fix21
   uint32_t lastRpmOk = obdLastRpmOkMs();
   bool rpmRun = (lastRpmOk != 0) && ((int32_t)(now - lastRpmOk) < 5000) &&
                 (g_vd.rpm > 50);
@@ -1310,8 +1410,9 @@ static void listenExitReeval(uint32_t now) {
     g_vd.engineOn = false;
   } else {
     // 无新鲜转速证据: 不直接触发熄火边沿, 进候选交 engineStateTask 裁决 (见上);
-    // 候选未必完整执行 10 秒确认——同一轮内链路恢复即可撤销, 仅三条件持续成立
-    // 满 10 秒才触发熄火边沿。
+    // 候选未必完整执行 10 秒确认——链路恢复且 rpm>50 立即撤销, candCond
+    // 持续不满足 >=3 秒回 RUNNING (fix21 闪断容忍), 三条件累计满 10 秒或
+    // 电压辅助路径确认才触发熄火边沿。
     if (s_engState != ENG_CANDIDATE)
       Serial.println("[TRIP] 出监听: 无新鲜转速, 进熄火候选");
     s_engState = ENG_CANDIDATE;
@@ -1324,6 +1425,39 @@ static void derivedTask() {
   uint32_t now = millis();
   if (now - s_lastDerivMs < 200) return;
   s_lastDerivMs = now;
+
+  // fix21b 统一时钟: GPS 时间新鲜 (RMC 5 秒内) 就喂 GPS 源 (有定位
+  // 质量最高); 网络源由 netfetch (SNTP/HTTP Date) 喂。谁新鲜用谁,
+  // 都断自由运行标记未校准, 从未校准 clkValid=false 显 --。
+  if (g_vd.gpsTimeValid && (uint32_t)(now - g_vd.gpsLastMs) <= 5000) {
+    int64_t ep = clockBeijingToUtc(g_vd.gpsYear, g_vd.gpsMon, g_vd.gpsDay,
+                                   g_vd.gpsHour, g_vd.gpsMin, g_vd.gpsSec);
+    if (ep > 0) clockGlobalOfferGps(ep, now, g_vd.gpsFix);
+  }
+  {
+    uint8_t src = 0; bool calib = false;
+    int64_t ep = clockGlobalNow(now, &src, &calib);
+    g_vd.clkValid = ep > 0;
+    g_vd.clkCalibrated = calib;
+    g_vd.clkSource = src;
+    g_vd.clkEpoch = ep > 0 ? (uint32_t)ep : 0;
+    if (ep > 0) {
+      unsigned y, mo, d, hh, mm, ss;
+      clockUtcToBeijing(ep, y, mo, d, hh, mm, ss);
+      g_vd.clkYear = (uint16_t)y; g_vd.clkMon = (uint8_t)mo;
+      g_vd.clkDay = (uint8_t)d; g_vd.clkHour = (uint8_t)hh;
+      g_vd.clkMin = (uint8_t)mm; g_vd.clkSec = (uint8_t)ss;
+      // 校准系统时钟 (TLS 证书校验/日志时间戳受益); 差 >2 秒才步进。
+      if (calib) {
+        time_t sysNow = time(nullptr);
+        int64_t dsec = ep - (int64_t)sysNow;
+        if (dsec > 2 || dsec < -2) {
+          struct timeval tv = {(time_t)ep, 0};
+          settimeofday(&tv, nullptr);
+        }
+      }
+    }
+  }
 
   // B30 (R5): canListenEnd 置位的一次性监听退出标志, 在此消费。
   // <200ms 短监听: derivedTask 在 200ms 门控处直接返回, 从未观测到监听态
@@ -1351,6 +1485,9 @@ static void derivedTask() {
     s_startRpmMs = obdLastRpmOkMs();  // 监听前样本已见过, 不计入下次启动
     s_rpmZeroAccMs = 0;
     s_rpmZeroRpmMs = 0;               // 熄火侧同清 (见上); 退出当拍重定锚点不计时间
+    s_voltLowAccMs = 0;               // fix21: 电压低压累计同清, 不与监听前样本拼接
+    s_voltLowVoltMs = 0;
+    s_candBadSinceMs = 0;             // fix21: 候选闪断计时同清
     if (s_engState == ENG_CANDIDATE) s_offCandMs = now;
   }
 
@@ -1568,8 +1705,8 @@ static void derivedTask() {
   // 夜间亮度: GPS 时钟判昼夜, 夜间 80%、白天 100%, 渐变 (uiTask 做 PWM)
   // 2026-12-02 17:07 用户定：夜间 60% -> 80%（153 -> 204）
   bool night = false;
-  if (g_vd.gpsTimeValid) {
-    night = (g_vd.gpsHour >= 18 || g_vd.gpsHour < 6);
+  if (g_vd.clkValid) {
+    night = (g_vd.clkHour >= 18 || g_vd.clkHour < 6);
   } else if (g_persist.lastGpsEpoch > 0) {
     uint32_t h = ((g_persist.lastGpsEpoch + 28800) / 3600) % 24;  // UTC epoch -> 北京时间 (B1)
     night = (h >= 18 || h < 6);
@@ -1587,9 +1724,10 @@ static void derivedTask() {
 
   // GPS 时间持久化 (P2-44, 审查 P2-3): 有效时每 10 分钟存一次, 且时间变化才写,
   // 供无 GPS 时昼夜 fallback 用 (减闪存磨损; 熄火边沿另存一次, 见 engineOffEdge)
-  if (g_vd.gpsTimeValid && (int32_t)(now - s_lastGpsSaveMs) > 600000) {
+  if (g_vd.clkValid && g_vd.clkCalibrated &&
+      (int32_t)(now - s_lastGpsSaveMs) > 600000) {
     s_lastGpsSaveMs = now;
-    uint32_t ep = gpsEpochNow();
+    uint32_t ep = g_vd.clkEpoch;
     if (ep > 0 && ep != s_lastSavedEpoch) {
       s_lastSavedEpoch = ep;
       storeSaveGpsTime(ep);
@@ -1600,6 +1738,44 @@ static void derivedTask() {
   if (!listening && g_vd.engineOn && (int32_t)(now - s_lastTripLogMs) > 60000) {
     s_lastTripLogMs = now;
     tripLogSample();
+  }
+
+  // fix23 深度休眠判定 (200ms 同频): 见 deepsleep.h 三路径与硬门控。
+  // 见过 CAN 帧即标记 carSeen (台架未见车永不自动睡, 防烧录失联)。
+  if (canbusLastFrameMs() != 0 || g_vd.linked) deepSleepMarkCarSeen();
+  {
+    deepsleep::SleepInputs in;
+    in.nowMs = now;
+    in.bootMs = s_bootMs;
+    in.carSeen = deepSleepCarSeen();
+    in.inhibited = deepSleepInhibited();
+    in.engineOn = g_vd.engineOn;
+    in.rpmValid = obdPidValid(P_RPM);
+    in.rpm = g_vd.rpm;
+    in.speedValid = obdPidValid(P_SPEED);
+    in.speed = g_vd.speed;
+    in.voltValid = obdPidValid(P_VOLT) &&
+                   (int32_t)(now - obdPidLastOkMs(P_VOLT)) < 3000;
+    in.voltage = g_vd.voltage;
+    in.listening = (g_mode == MODE_CAN_LISTEN);
+    in.selfTest = g_selfTest;
+    in.farewellActive = uiFarewellActive();
+    in.engOffEdgeMs = s_engOffEdgeMs;
+    in.lastCanMs = canbusLastFrameMs();
+    uint32_t actBtn = inputLastActivityMs();
+    in.lastActivityMs = actBtn > s_lastSerialCmdMs ? actBtn : s_lastSerialCmdMs;
+    in.timerWake = deepSleepTimerWake();
+    deepsleep::SleepReason reason = deepsleep::decideSleep(in);
+    if (reason != deepsleep::SleepReason::NONE) {
+      Serial.printf("[SLEEP] 自动深度休眠 reason=%d (熄火%lu秒 CAN静默%lu秒)\n",
+                    (int)reason,
+                    (unsigned long)(s_engOffEdgeMs ? (now - s_engOffEdgeMs) / 1000 : 0),
+                    (unsigned long)(in.lastCanMs ? (now - in.lastCanMs) / 1000 : 0));
+      // 睡前存状态: 页/累计 (生日/行程汇总已在 NVS/熄火边沿存过)。
+      storeSaveTotals();
+      storeSavePage(g_page);
+      deepSleepEnter(0);  // 默认 30 分钟定时唤醒; 不返回
+    }
   }
 
   // 二期：桥 Tick（快照更新 / 报警检测 / 熄火行程总结 / 小智页 20s 回落），与 derivedTask 同频 200ms
@@ -1629,6 +1805,8 @@ static void gaugeTaskSetup() {
   // 串口日志来不及读时以 LCD 为准；纯日志行，不改通信逻辑）。
   Serial.printf("[BOOT] #%lu RST %s\n", (unsigned long)bootDiagCount(),
                 bootDiagResetReasonName());
+  s_bootMs = millis();  // fix23
+  deepSleepInit();      // fix23: 唤醒原因/RTC 计数 (Serial 已起)
   inputBegin();  // 单按钮 IO3 + BOOT 调试 (见 input.cpp)
   storeBegin();
   // N2: storeBegin() 保持 void 接口; 调用方经 storeNvsOk() 检查初始化结果
@@ -1663,6 +1841,14 @@ static void gaugeTaskSetup() {
 
 static void gaugeTaskLoop() {
   serialTask();
+  // fix23 唤醒反馈: 唤醒词/长按命中 -> 滴一声 + 切小智页 (覆盖层
+  // 由小智页绘制)。已在小智页只滴一声。wakeEntry 由桥侧状态迁移
+  // 后的 20 秒空闲回落同口径: 切页走 uiEnterXiaozhiPage 记回落页。
+  if (GaugeBridge::GetInstance().TakeWakeFeedbackPending()) {
+    audioPageBeep();
+    if (g_page != PAGE_XIAOZHI) uiEnterXiaozhiPage();
+    GaugeBridge::GetInstance().OnChatActivity();
+  }
   inputTask();       // 单按钮 IO3 状态机 (短按/长按 1 秒/长按 3 秒)
   inputBootTask();   // BOOT 键调试切页
   // 二期：语音/MCP 切页（跨任务经 pending 页）
@@ -1713,8 +1899,13 @@ static void gaugeTaskLoop() {
 static void gaugeTask(void* arg) {
   (void)arg;
   gaugeTaskSetup();
+  // fix22: gauge任务订阅Task WDT (10s, config.json开PANIC)。死锁/饿死冻屏
+  // 变自动复位+留复位原因。setup后才订阅 (setup含delay/自检初始化);
+  // 每轮loop喂狗, loop正常节拍毫秒级, 长阻塞段 (清码复读/串口) 远小于10s。
+  esp_task_wdt_add(nullptr);
   for (;;) {
     gaugeTaskLoop();
+    esp_task_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
@@ -1737,7 +1928,7 @@ void gaugeStartTask() {
   } else {
     s_usbTxTaskHandle = g_shotTxTask;
   }
-  // 32 号报告第 4/5 项: 联网取数任务 (天气 Open-Meteo + 家里卡，默认未配置),
+  // 32 号报告第 4/5 项: 联网取数任务 (天气 Open-Meteo + 家里卡默认未配置),
   // 在线时每 30 分钟取一次; 独立低优先级任务, 不挡仪表 UI。
   netfetchStartTask();
 }

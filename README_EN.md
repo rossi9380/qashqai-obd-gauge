@@ -100,7 +100,9 @@ Host tests (no board needed): `bash tests/run_tests.sh`.
 
 - **This version still needs on-car verification**: the redesign (King long-strip pure black, GT3 circular-dot RPM bar, new Simple/GPS layouts; Arc II redesign reverted) is flashed to the board with read-back verified and bench SHOT frames checked, but has not completed a road test. The previous version was verified at idle on the real car (OBD/CAN/gear/doors). Verified and unverified are kept separate; no guarantees.
 - **GPS fix**: module and parsing work, but the antenna must sit outside the case, ceramic side up to the sky, for several minutes in the open. Inside the case/car it may never fix.
-- **Occasional reboot after power-on**: the board may restart itself once or a few times in the first seconds, then run stably. Known, not yet root-caused away (related to heap use while building the wake-word model). Let it settle; the board is not broken.
+- **Boot reboot loop fixed (bench-verified)**: the wake-word engine is now built before networking starts, with a heap gate and backoff retry instead of rebooting; 12 cold boots with zero restarts on the bench. Long-term in-car use still to be observed.
+- **Deep sleep**: 5 minutes after engine-off the board deep-sleeps; door/button/timer wake paths are implemented but not yet verified in the car.
+- **Clock**: GPS/network dual-source with fallback; `--:--` when neither is available. Stored DTCs with the MIL off show as stored codes, not an active fault.
 - **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky; diagnostics page keeps the counters. It does not affect in-car use; reopen the serial port or reset and retry.
 - **Voice needs network**: wake word, conversation, and voice tools depend on a XiaoZhi server and in-car WiFi (e.g. a mobile hotspot). Offline, only the gauge and local alarms work. Voice tools are wired in code but not fully road-tested.
 - **Home card unconfigured**: shows no home data by default. Controlling home lights etc. is **not** implemented — do not treat it as a feature.

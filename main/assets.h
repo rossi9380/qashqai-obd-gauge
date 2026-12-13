@@ -42,6 +42,9 @@ public:
     bool GetAssetData(const std::string& name, void*& ptr, size_t& size);
 
     inline bool partition_valid() const { return partition_valid_; }
+    // fix22: true once srmodels from the assets index are loaded and handed
+    // to the audio service; gate for pre-network audio engine preinit.
+    inline bool models_loaded() const { return models_list_ != nullptr; }
     inline std::string default_assets_url() const { return default_assets_url_; }
     inline TextFontCapability text_font_capability() const { return text_font_capability_; }
 

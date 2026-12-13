@@ -7,6 +7,7 @@
 
 // 正常模式: 初始化 TWAI (500k/250k 自动切换) + PID 位图探测
 void obdBegin();
+void obdPrepareDeepSleep();  // fix23: 停 TWAI + CAN TX 拉高隐性 (睡前, 防钳总线)
 void obdTask();                 // 轮询一个到期 PID (每 loop 调用)
 bool obdReadDtc();              // Mode 03 读故障码 (节流调用); 返回是否收到完整有效的 0x43 帧
                                 // (R2: 窗口内收到多帧首帧即 dtcIncomplete=true, 返回 false)

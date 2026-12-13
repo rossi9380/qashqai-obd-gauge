@@ -46,10 +46,12 @@ struct WeatherSnapshot {
 struct HomeSnapshot {
   bool online = false;      // 服务可达（回填后置 true）
   int lightsOn = 0, lightsOff = 0;
-  float roomTempC = 0;
-  bool hasRoomTemp = false;
+  float livingTempC = 0;
+  bool hasLivingTemp = false;
   bool serverOk = false;
   bool hasServer = false;
+  int hubOk = 0, hubTotal = 0;  // 服务项计数 (使用者自接服务时填)
+  bool hasHub = false;
 };
 
 void xiaozhiPageSetWeather(const WeatherSnapshot& w);

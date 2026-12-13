@@ -39,6 +39,7 @@ extern uint16_t inputLong1Ms;  // 默认 1000
 extern uint16_t inputLong3Ms;  // 默认 3000
 
 void inputBegin();       // pinMode + 中断 (setup 里调)
+uint32_t inputLastActivityMs();  // fix23: 最近按钮按下时刻 (0=无, 深度休眠推迟判定)
 void inputTask();        // IO3 状态机 (loop 里每轮调)
 void inputBootTask();    // BOOT 键调试切页 (loop 里每轮调)
 void inputNextPage();    // BOOT 短按切页 (调试用)

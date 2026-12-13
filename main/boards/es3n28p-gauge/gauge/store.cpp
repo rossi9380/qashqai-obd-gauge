@@ -2172,9 +2172,9 @@ void tripLogSample() {
   // P2-42: GPS 有效用 GPS 时间; 无效时用本次开机内保存的 epoch + 流逝秒数推算;
   //   两者皆无 (如重启后尚未定位) 写 --:--:--, 不用冻结旧时间冒充实时。
   char tbuf[16];
-  if (g_vd.gpsTimeValid) {
+  if (g_vd.clkValid) {
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d",
-             g_vd.gpsHour, g_vd.gpsMin, g_vd.gpsSec);
+             g_vd.clkHour, g_vd.clkMin, g_vd.clkSec);
   } else if (g_persist.lastGpsEpoch > 0 && s_gpsEpochSavedThisBoot) {
     int32_t el = (int32_t)(millis() - s_gpsEpochSavedMs);
     if (el < 0) el = 0;

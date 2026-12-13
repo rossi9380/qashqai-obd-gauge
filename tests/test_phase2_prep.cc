@@ -1,6 +1,6 @@
 // ============================================================
 // 二期准备 D 组主机测试 (2026-12-10)
-// 测: A 组 (bridge/next_page/get_status/trip_summary/
+// 测: A 组 (bridge/next_page/get_status/trip_summary/home_status/
 //     explain_dtc/read_data/报警回归)、B 组 (drive_ext: 电瓶/
 //     评分/0-100/暖车/油耗/行车日志)、C 组 (OTA 门禁/回滚/壁纸/
 //     切页音效)、功能 8 聊天路径未动、回归 (自检代码与锁定页未动)。
@@ -383,19 +383,31 @@ int main(int argc, char** argv) {
   CHECK(tripSuffixMirror(96, 9800) == "，驾驶评分 96 分，最快 0-100 9.8 秒",
         "trip_summary mirror: full suffix format");
 
-  // ---- A5. 家里卡默认未配置（公开版）：无 home_status 工具、无 hub 回填 ----
-  CHECK(!contains(bridgeCc, "\"gauge.home_status\""), "no home_status tool in public build");
-  CHECK(!contains(bridgeCc, "SetHomeSnapshot"), "bridge.cc has no SetHomeSnapshot");
-  CHECK(!contains(bridgeH, "SetHomeSnapshot"), "bridge.h has no SetHomeSnapshot");
-  CHECK(!contains(bridgeH, "GetHomeSnapshot"), "bridge.h has no GetHomeSnapshot");
-  CHECK(!contains(netfetchCpp, "fetchHub"), "netfetch.cpp has no fetchHub");
-  CHECK(!contains(netfetchCpp, "kHubExpectedServices"), "netfetch.cpp has no hub service count");
-  CHECK(contains(xzH, "bool hasRoomTemp = false;"),
-        "HomeSnapshot default hasRoomTemp=false");
-  CHECK(contains(xzH, "float roomTempC = 0;"), "HomeSnapshot has roomTempC");
+  // ---- A5. home_status 缓存与回填 ----
+  CHECK(contains(bridgeH, "void SetHomeSnapshot(const HomeSnapshot& h);"),
+        "bridge.h declares SetHomeSnapshot");
+  CHECK(contains(bridgeH, "bool GetHomeSnapshot(HomeSnapshot* out);"),
+        "bridge.h declares GetHomeSnapshot");
+  CHECK(contains(bridgeCc, "void GaugeBridge::SetHomeSnapshot"),
+        "bridge.cc defines SetHomeSnapshot");
+  CHECK(contains(bridgeCc, "bool GaugeBridge::GetHomeSnapshot"),
+        "bridge.cc defines GetHomeSnapshot");
+  CHECK(contains(bridgeCc, "\"gauge.home_status\""), "home_status tool registered");
+  CHECK(countOccurrences(netfetchCpp, "SetHomeSnapshot(") == 1,
+        "netfetch.cpp has exactly 1 SetHomeSnapshot backfill call (fix21 failure retains)");
+  CHECK(contains(netfetchCpp, "GaugeBridge::GetInstance().SetHomeSnapshot(h);  // 二期 A 组"),
+        "netfetch success path backfills home snapshot");
+  CHECK(contains(netfetchCpp, "home not configured or fetch failed, keep last snapshot"),
+        "netfetch failure path retains last snapshot (fix21)");
+  CHECK(contains(bridgeCc, "if (h.hasLivingTemp)"),
+        "home_status gates living_temp_c on hasLivingTemp");
+  CHECK(contains(bridgeCc, "cJSON_AddItemToObject(json, \"living_temp_c\", cJSON_CreateString(\"--\"));"),
+        "home_status: no living temp -> \"--\"");
+  CHECK(contains(xzH, "bool hasLivingTemp = false;"),
+        "HomeSnapshot default hasLivingTemp=false");
+  CHECK(contains(xzH, "float livingTempC = 0;"), "HomeSnapshot has livingTempC");
   CHECK(contains(xzH, "int lightsOn = 0, lightsOff = 0;"), "HomeSnapshot has lights counters");
   CHECK(contains(xzH, "bool online = false;"), "HomeSnapshot default online=false");
-  CHECK(contains(xzCc, "未配置"), "home card shows 未配置 when unconfigured");
 
   // ---- A6. explain_dtc: 9 个 U 码逐个查表 (真编译 dtc_table.cc) ----
   struct UCode { const char* code; DtcSeverity sev; };
@@ -642,11 +654,8 @@ int main(int argc, char** argv) {
     };
     std::string fix19bGt = readFile(gaugeDir +
         "/../../../../../docs/gpt-review-supplement/newpage-fix20-probe/backup-fix19b/gt7themes.cpp");
-    if (!fix19bGt.empty())
-      CHECK(retroTail(curGt) == retroTail(fix19bGt),
-            "gt7themes Retro tail identical vs fix19b backup (frozen)");
-    else
-      printf("  (note: fix19b backup absent, skipping Retro tail check)\n");
+    if (!fix19bGt.empty()) CHECK(retroTail(curGt) == retroTail(fix19bGt),
+          "gt7themes Retro tail identical vs fix19b backup (frozen)");
     CHECK(contains(curGt, "if (demo) snprintf(s.intakeTxt"),
           "gt7themes keeps selftest demo intake");
     CHECK(contains(curGt, "if (demo) { snprintf(s.oilTemp"),

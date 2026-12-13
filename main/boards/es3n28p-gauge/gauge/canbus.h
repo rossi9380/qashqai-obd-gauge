@@ -25,6 +25,7 @@ void canbusSetRawMode(bool raw);
 bool canbusRawMode();
 
 bool canbusHeard(uint32_t id);   // 该 ID 最近 2 秒内听到过
+uint32_t canbusLastFrameMs();    // fix23: 最近任意 CAN 帧时刻 (0=本次开机未见, 深度休眠活动判定)
 // 每 loop 调一次: 任一帧超 2 秒未收到则清对应的 heard*/t* (P1-11)。
 // 建议调用点: main.cpp loop() 中 obdTask()/canListenTask() 分支之后、
 // gpsTask() 之前 (两种模式都覆盖, 且无帧到达时也能清超时)。

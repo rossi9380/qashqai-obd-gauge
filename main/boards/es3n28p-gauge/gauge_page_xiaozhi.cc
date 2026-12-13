@@ -37,6 +37,7 @@
 
 #include "gauge/assets.h"  // 二期：与 main/assets.h 重名，必须用 gauge/ 前缀取仪表那份
 #include "data.h"
+#include "obd.h"  // fix22: obdMilOn 存码措辞
 #include "font_cjk.h"
 #include "gauge_bridge.h"
 #include "ui.h"
@@ -304,10 +305,10 @@ static void drawTopBar(bool online) {
              FONT_CJK_12, online ? kText : kMuted);
   // 日期 + 农历 (右, CJK9)
   char dateBuf[48] = "";
-  if (g_vd.gpsTimeValid && g_vd.gpsYear >= 1900 && g_vd.gpsYear <= 2049) {
+  if (g_vd.clkValid && g_vd.clkYear >= 1900 && g_vd.clkYear <= 2049) {
     char lunar[24] = "";
-    lunarStr(g_vd.gpsYear, g_vd.gpsMon, g_vd.gpsDay, lunar, sizeof lunar);
-    snprintf(dateBuf, sizeof dateBuf, "%u月%u日 · %.21s", g_vd.gpsMon, g_vd.gpsDay, lunar);
+    lunarStr(g_vd.clkYear, g_vd.clkMon, g_vd.clkDay, lunar, sizeof lunar);
+    snprintf(dateBuf, sizeof dateBuf, "%u月%u日 · %.21s", g_vd.clkMon, g_vd.clkDay, lunar);
   } else {
     snprintf(dateBuf, sizeof dateBuf, "--月--日");
   }
@@ -361,14 +362,14 @@ static void drawLeftText() {
   tft.fillRect(kLeftX0 + 1, 32, kLeftX1 - kLeftX0 - 2, kLeftDivY - 32, kPanel);
   // 大时间 (GPS 时间, 无效显 --:--)
   char clk[8] = "--:--";
-  if (g_vd.gpsTimeValid) snprintf(clk, sizeof clk, "%02u:%02u", g_vd.gpsHour, g_vd.gpsMin);
+  if (g_vd.clkValid) snprintf(clk, sizeof clk, "%02u:%02u", g_vd.clkHour, g_vd.clkMin);
   drawCjkSpr(kTimeX, kTimeY, clk, FONT_CJK_24, kText);
   // 星期 + 车内温度 + 日落
   static const char* kWeekday[7] = {"星期日", "星期一", "星期二", "星期三",
                                     "星期四", "星期五", "星期六"};
-  char week[16] = "--";
-  if (g_vd.gpsTimeValid && g_vd.gpsYear >= 1900 && g_vd.gpsYear <= 2049) {
-    int w = weekdayOf(g_vd.gpsYear, g_vd.gpsMon, g_vd.gpsDay);
+  char week[16] = "星期--";  // fix22: 无时间占位同宽, 行位不跳
+  if (g_vd.clkValid && g_vd.clkYear >= 1900 && g_vd.clkYear <= 2049) {
+    int w = weekdayOf(g_vd.clkYear, g_vd.clkMon, g_vd.clkDay);
     snprintf(week, sizeof week, "%s", kWeekday[w >= 0 && w < 7 ? w : 0]);
   }
   drawCjkSpr(kWeekX, kWeekY, week, FONT_CJK_12, kMuted);
@@ -376,9 +377,9 @@ static void drawLeftText() {
   if (g_vd.cabinValid) snprintf(cabin, sizeof cabin, "车内 %.1f℃", g_vd.cabinTemp);
   drawCjkSpr(kCabinX, kCabinY, cabin, FONT_CJK_12, kGold);
   char sunset[24] = "日落 --:--";
-  if (g_vd.gpsFix && g_vd.gpsTimeValid && g_vd.gpsYear >= 1900 && g_vd.gpsYear <= 2049) {
-    float sh = sunsetHour((float)g_vd.gpsLat, (float)g_vd.gpsLon, g_vd.gpsYear,
-                          g_vd.gpsMon, g_vd.gpsDay, 8.0f);
+  if (g_vd.gpsFix && g_vd.clkValid && g_vd.clkYear >= 1900 && g_vd.clkYear <= 2049) {
+    float sh = sunsetHour((float)g_vd.gpsLat, (float)g_vd.gpsLon, g_vd.clkYear,
+                          g_vd.clkMon, g_vd.clkDay, 8.0f);
     if (sh > 0) {
       if (sh >= 24) sh = 23.99f;
       uint8_t hh = (uint8_t)sh, mm = (uint8_t)((sh - hh) * 60 + 0.5f);
@@ -485,8 +486,8 @@ static void drawWeatherCard(bool online) {
     if (upMs > 0) {
       // 存货更新时刻按 GPS 时间换算: 用离线时长反推 (millis 计时, 与 GPS 时钟同为北京时间基准)
       uint32_t agoMin = (millis() > upMs) ? (millis() - upMs) / 60000 : 0;
-      int hh = g_vd.gpsHour, mm = g_vd.gpsMin;
-      if (g_vd.gpsTimeValid) {
+      int hh = g_vd.clkHour, mm = g_vd.clkMin;
+      if (g_vd.clkValid) {
         int tot = hh * 60 + mm - (int)agoMin;
         if (tot < 0) tot += 24 * 60;
         uint8_t uh = (uint8_t)(tot / 60), um = (uint8_t)(tot % 60);
@@ -570,37 +571,43 @@ static void drawVehicleCard() {
   else snprintf(buf, sizeof buf, "水温 --℃");
   drawCjkSpr(tx, kCardRowY[1], buf, FONT_CJK_9, kMuted);
   // 平均油耗
-  if (g_vd.linked && g_vd.tripKm > 0.1f) snprintf(buf, sizeof buf, "平均油耗 %.1f", g_vd.avgFuel);
-  else snprintf(buf, sizeof buf, "平均油耗 --");
+  // fix22: 油耗为 MAF 估算, 标签标「估」与加油账本对账口径一致
+  if (g_vd.linked && g_vd.tripKm > 0.1f) snprintf(buf, sizeof buf, "平均油耗估 %.1f", g_vd.avgFuel);
+  else snprintf(buf, sizeof buf, "平均油耗估 --");
   drawCjkSpr(tx, kCardRowY[2], buf, FONT_CJK_9, kMuted);
-  // 故障码: 未读到 ≠ 无码 (读不到显 -- 灰点, 不报绿)
+  // fix22 存码措辞: 未读到 ≠ 无码; 灯未亮显「存码N个·灯未亮」琥珀不吓人,
+  // 灯亮才红显「故障灯亮·N个」。卡宽 92px, 9px 字约 8 字上限。
   if (!g_vd.dtcReadOk || g_vd.dtcIncomplete) {
-    snprintf(buf, sizeof buf, "故障码 --");
+    snprintf(buf, sizeof buf, "存码 --");
     tft.fillCircle(tx - 4, kCardRowY[3] + 4, 2, kGrayDot);
     drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kMuted);
-  } else if (g_vd.dtcCount > 0) {
-    snprintf(buf, sizeof buf, "故障码 %u 个", g_vd.dtcCount);
+  } else if (g_vd.dtcCount > 0 && obdMilOn()) {
+    snprintf(buf, sizeof buf, "故障灯亮·%u个", g_vd.dtcCount);
     tft.fillCircle(tx - 4, kCardRowY[3] + 4, 2, kRed);
     drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kRed);
+  } else if (g_vd.dtcCount > 0) {
+    snprintf(buf, sizeof buf, "存码%u个·灯未亮", g_vd.dtcCount);
+    tft.fillCircle(tx - 4, kCardRowY[3] + 4, 2, kSun);
+    drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kMuted);
   } else {
-    snprintf(buf, sizeof buf, "无故障码");
+    snprintf(buf, sizeof buf, "无存码");
     tft.fillCircle(tx - 4, kCardRowY[3] + 4, 2, kGreen);
     drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kMuted);
   }
 }
 
 // ---------------- 家里卡 ----------------
-// 默认未配置：只显示标题 + 「未配置」。使用者在 netfetch.cpp 里对接自己的
-// 服务后调 xiaozhiPageSetHome(h) 回填，快照 online=true 时显示下面的三行数据。
-static void drawHomeCard() {
+static void drawHomeCard(bool online) {
   tft.fillRoundRect(kHomeX0, kCardY0, kHomeX1 - kHomeX0, kCardY1 - kCardY0, 6, kPanel);
   tft.drawRoundRect(kHomeX0, kCardY0, kHomeX1 - kHomeX0, kCardY1 - kCardY0, 6, kEdge);
   tft.drawFastHLine(kHomeX0 + 7, kCardY0 + 1, kHomeX1 - kHomeX0 - 14, kPanelHi);
   // 47 号第一批 step 2: 卡题 家里 9→12px (同车辆)。
   drawCjkSpr(kHomeX0 + 8, kCardTitleY, "家里", FONT_CJK_12, kGold);
   int tx = kHomeX0 + 14;
+  (void)online;  // fix21: 是否显示只看快照本身, 不看当前在线态
   if (!s_home.online) {
-    // 未配置：整卡只显「未配置」，不留旧数据装实时
+    // 未配置 (或从未取到): 整卡只显「未配置」, 不留旧数据装实时。
+    // 接了自己服务后快照 online=true, 显示下面四行; 失败保留上次值。
     drawCjkSpr(tx, kCardRowY[1], "未配置", FONT_CJK_12, kMuted);
     return;
   }
@@ -608,8 +615,8 @@ static void drawHomeCard() {
   snprintf(buf, sizeof buf, "灯 开%u个·关%u个", s_home.lightsOn, s_home.lightsOff);
   tft.fillCircle(tx - 4, kCardRowY[0] + 4, 2, s_home.lightsOn > 0 ? kSun : kGrayDot);
   drawCjkSpr(tx, kCardRowY[0], buf, FONT_CJK_9, kMuted);
-  if (s_home.hasRoomTemp) snprintf(buf, sizeof buf, "室温 %.1f℃", s_home.roomTempC);
-  else snprintf(buf, sizeof buf, "室温 --℃");
+  if (s_home.hasLivingTemp) snprintf(buf, sizeof buf, "客厅 %.1f℃", s_home.livingTempC);
+  else snprintf(buf, sizeof buf, "客厅 --℃");
   drawCjkSpr(tx, kCardRowY[1], buf, FONT_CJK_9, kMuted);
   if (s_home.hasServer) {
     snprintf(buf, sizeof buf, "服务器 %s", s_home.serverOk ? "正常" : "异常");
@@ -619,6 +626,54 @@ static void drawHomeCard() {
     tft.fillCircle(tx - 4, kCardRowY[2] + 4, 2, kGrayDot);
   }
   drawCjkSpr(tx, kCardRowY[2], buf, FONT_CJK_9, kMuted);
+  if (s_home.hasHub) snprintf(buf, sizeof buf, "服务 %u 项全绿", s_home.hubOk);
+  else snprintf(buf, sizeof buf, "服务 --");
+  drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kFaint);
+}
+
+// ---------------- fix23 唤醒反馈覆盖层 (不改布局, 底部状态带) ----------------
+// 聆听: 绿带+麦克风+声波条动画+「我在听」; 思考: 琥珀带+转圈+
+// 「思考中」; 没听清: 红带+「没听清，请再说一遍」(2.5 秒桥侧自动撤,
+// 撤后 s_invalidate 全量重画恢复原页)。
+static WakeFeedback s_lastFeedback = WakeFeedback::None;
+static void drawWakeFeedback(WakeFeedback f, uint32_t sinceMs) {
+  if (f == WakeFeedback::None) return;
+  const int x0 = 40, y0 = 192, w = 240, h = 42;
+  uint16_t col = f == WakeFeedback::Listening ? kGreen
+                 : f == WakeFeedback::Thinking ? kAccent : kRed;
+  tft.fillRoundRect(x0, y0, w, h, 10, 0x1082);
+  tft.drawRoundRect(x0, y0, w, h, 10, col);
+  tft.drawRoundRect(x0 + 1, y0 + 1, w - 2, h - 2, 9, col);
+  uint32_t now = millis();
+  // 麦克风图标 (圆头+弧+杆)
+  int mx = x0 + 26, my = y0 + 21;
+  tft.fillRoundRect(mx - 5, my - 12, 10, 16, 5, col);
+  tft.drawCircle(mx, my - 2, 10, col);
+  tft.drawFastVLine(mx, my + 8, 6, col);
+  tft.drawFastHLine(mx - 7, my + 14, 14, col);
+  const char* txt = f == WakeFeedback::Listening ? "我在听"
+                    : f == WakeFeedback::Thinking ? "思考中" : "没听清";
+  drawCjkSpr(x0 + 48, y0 + 9, txt, FONT_CJK_24, kText);
+  if (f == WakeFeedback::Listening) {
+    // 声波条: 5 条高度随时间起伏
+    for (int i = 0; i < 5; i++) {
+      int bh = 6 + (int)(10 * (0.5f + 0.5f * sinf(now / 140.0f + i * 1.1f)));
+      int bx = x0 + 140 + i * 14;
+      tft.fillRoundRect(bx, my - bh / 2, 7, bh, 3, col);
+    }
+  } else if (f == WakeFeedback::Thinking) {
+    // 转圈: 8 点轮流亮
+    int cx = x0 + 165, cy = my;
+    int head = (now / 120) % 8;
+    for (int i = 0; i < 8; i++) {
+      float a = i * 3.14159f / 4;
+      int px = cx + (int)(13 * cosf(a)), py = cy + (int)(13 * sinf(a));
+      tft.fillCircle(px, py, i == head ? 4 : 2, i == head ? col : kFaint);
+    }
+  } else {
+    drawCjkSpr(x0 + 140, y0 + 14, "请再说一遍", FONT_CJK_16, kMuted);
+  }
+  (void)sinceMs;
 }
 
 // ---------------- 主入口 ----------------
@@ -626,8 +681,8 @@ void drawXiaozhiPage() {
   GaugeBridge& bridge = GaugeBridge::GetInstance();
   bool online = bridge.IsOnline();
   GaugeChatState chat = bridge.GetChatState();
-  bool fault = g_vd.dtcReadOk && !g_vd.dtcIncomplete && g_vd.dtcCount > 0;
-  int hour = g_vd.gpsTimeValid ? g_vd.gpsHour : 12;
+  bool fault = g_vd.dtcReadOk && !g_vd.dtcIncomplete && g_vd.dtcCount > 0 && obdMilOn();  // fix22: 存码灯未亮不进故障态
+  int hour = g_vd.clkValid ? g_vd.clkHour : 12;
   int cond = s_weather.hasData ? s_weather.cond : -1;
   CatPose pose = selectCatPose(online, chat, g_vd.cabinValid, g_vd.cabinTemp,
                                g_vd.tripSec, g_vd.engineOn, hour, cond, millis());
@@ -642,7 +697,7 @@ void drawXiaozhiPage() {
 
   // GPS 时钟 (顶栏刷新检测)
   char clk[8] = "";
-  if (g_vd.gpsTimeValid) snprintf(clk, sizeof clk, "%02u:%02u", g_vd.gpsHour, g_vd.gpsMin);
+  if (g_vd.clkValid) snprintf(clk, sizeof clk, "%02u:%02u", g_vd.clkHour, g_vd.clkMin);
 
   bool full = s_invalidate;
   bool stateChanged = (online != s_lastOnline) || (pose != s_lastPose) ||
@@ -659,7 +714,7 @@ void drawXiaozhiPage() {
     drawCat(pose, online);
     drawWeatherCard(online);
     drawVehicleCard();
-    drawHomeCard();
+    drawHomeCard(online);
     s_invalidate = false;
     s_lastSecTick = secNow;
   } else {
@@ -671,7 +726,7 @@ void drawXiaozhiPage() {
       drawCat(pose, online);
       drawWeatherCard(online);
       drawVehicleCard();
-      drawHomeCard();
+      drawHomeCard(online);
       s_lastSecTick = secNow;
     } else if (tick || clockChanged) {
       // 1 秒刷新: 只重画动态文字区 (猫不动)
@@ -679,9 +734,21 @@ void drawXiaozhiPage() {
       drawLeftText();
       drawWeatherCard(online);
       drawVehicleCard();
-      drawHomeCard();
+      drawHomeCard(online);
       s_lastSecTick = secNow;
     }
+  }
+
+  // fix23 唤醒反馈覆盖层: 每帧画 (动画); 状态变化/消失时全量重画
+  // 恢复被覆盖的卡片区 (消失那帧 invalidate, 下一帧整页恢复)。
+  {
+    uint32_t fbSince = 0;
+    WakeFeedback fb = bridge.GetWakeFeedback(&fbSince);
+    if (fb != s_lastFeedback) {
+      if (fb == WakeFeedback::None) s_invalidate = true;
+      s_lastFeedback = fb;
+    }
+    drawWakeFeedback(fb, fbSince);
   }
 
   s_lastOnline = online;

@@ -492,8 +492,9 @@ int main(int argc, char** argv) {
   // 左: GPS 时钟 (drawGpsTime, gpsTimeValid 门控, 无效 "--:--")。
   CHECK(contains(ui, "static void drawGpsTime(char* buf, size_t n)"),
         "ui.cpp: drawGpsTime exists");
-  CHECK(contains(ui, "if (g_vd.gpsTimeValid) {"),
-        "ui.cpp: GPS clock gated by gpsTimeValid");
+  // fix21b: 顶栏时钟改统一时钟门控 (GPS/网络互兜底), 不再只认 GPS。
+  CHECK(contains(ui, "if (g_vd.clkValid) {"),
+        "ui.cpp: clock gated by clkValid (fix21b unified clock)");
   // 中: 运行时间 MM:SS/H:MM (obdPidValid(P_RUNTIME) 门控, 与 GPS 无关)。
   CHECK(contains(ui, "static void updateSimpleTopBar(bool force)"),
         "ui.cpp: updateSimpleTopBar exists (six-grid top bar)");

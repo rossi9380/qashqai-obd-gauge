@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <cstring>
 
@@ -172,6 +173,9 @@ void AudioService::Start() {
 
 void AudioService::Stop() {
     esp_timer_stop(audio_power_timer_);
+    // fix22: a pending engine-init retry must not enable wake-word
+    // detection while the service is stopped (e.g. during OTA).
+    wake_word_desired_.store(false);
     service_stopped_.store(true);
     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
                                          AS_EVENT_AUDIO_PROCESSOR_RUNNING);
@@ -660,6 +664,9 @@ std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
 
 void AudioService::EnableWakeWordDetection(bool enable) {
     ESP_LOGD(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
+    // fix22: remember the desired state so a backoff retry that finishes
+    // engine init later can turn detection on (or leave it off).
+    wake_word_desired_.store(enable);
     if (enable) {
         if (!InitializeAudioEngine()) {
             xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
@@ -864,6 +871,40 @@ bool AudioService::IsAfeWakeWord() {
     return audio_engine_initialized_ && audio_engine_->IsAfeWakeWord();
 }
 
+namespace {
+// fix22 (Abort A) heap precheck thresholds for engine init. Historical
+// logs: FST build started at ~60 KB internal free during activation and
+// the transient peak drove the internal minimum to 16 B (abort/reboot
+// loop). Steady-state free after init is ~50 KB with largest block
+// ~12.8 KB, so the gate must stay below that or a deferred retry could
+// never run; below these values an FST attempt is near-certain to abort
+// inside esp-sr, so deferring is strictly safer. With preinit running
+// before StartNetwork() the normal path should be far above the gate;
+// the Before/After FST logs exist to calibrate these numbers.
+constexpr size_t kMinInternalFreeForEngineInit = 40 * 1024;
+constexpr size_t kMinInternalLargestForEngineInit = 12 * 1024;
+// Backoff between engine-init retries; after the last one wake-word
+// detection stays off (long-press voice path still retries on demand)
+// instead of aborting the whole device.
+constexpr int kEngineInitRetryDelaysMs[] = {2000, 5000, 10000, 20000, 40000};
+constexpr int kMaxEngineInitRetries = static_cast<int>(
+    sizeof(kEngineInitRetryDelaysMs) / sizeof(kEngineInitRetryDelaysMs[0]));
+}  // namespace
+
+bool AudioService::PreinitializeAudioEngine() {
+    ESP_LOGI(TAG, "Preinitializing audio engine: internal free=%u min=%u largest=%u",
+             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    bool ok = InitializeAudioEngine();
+    ESP_LOGI(TAG, "Audio engine preinit %s: internal free=%u min=%u largest=%u",
+             ok ? "done" : "deferred (retry scheduled)",
+             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    return ok;
+}
+
 bool AudioService::InitializeAudioEngine() {
     if (!audio_engine_) {
         return false;
@@ -871,11 +912,85 @@ bool AudioService::InitializeAudioEngine() {
     if (audio_engine_initialized_) {
         return true;
     }
+    // Serialize main-task and retry-task attempts. try_lock: if a retry
+    // attempt is already building the FST, do not block the main loop
+    // behind it; the retry enables wake-word detection on success when
+    // wake_word_desired_ is set.
+    std::unique_lock<std::mutex> lock(engine_init_mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        ESP_LOGW(TAG, "Audio engine init already in progress, deferring");
+        return false;
+    }
+    if (audio_engine_initialized_) {
+        return true;
+    }
+    const size_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const size_t internal_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (internal_free < kMinInternalFreeForEngineInit ||
+        internal_largest < kMinInternalLargestForEngineInit) {
+        ESP_LOGW(TAG,
+                 "Deferring audio engine init: internal free=%u largest=%u below gate "
+                 "(free>=%u largest>=%u)",
+                 internal_free, internal_largest, kMinInternalFreeForEngineInit,
+                 kMinInternalLargestForEngineInit);
+        ++engine_init_failures_;
+        ScheduleEngineInitRetry();
+        return false;
+    }
     if (!audio_engine_->Initialize(codec_, OPUS_FRAME_DURATION_MS, models_list_)) {
-        ESP_LOGE(TAG, "Failed to initialize audio engine");
+        ESP_LOGE(TAG, "Failed to initialize audio engine (attempt %d)", engine_init_failures_ + 1);
+        ++engine_init_failures_;
+        ScheduleEngineInitRetry();
         return false;
     }
     audio_engine_initialized_ = true;
+    engine_init_failures_ = 0;
     audio_engine_->EnableDeviceAec(device_aec_enabled_);
     return true;
+}
+
+void AudioService::ScheduleEngineInitRetry() {
+    // Called with engine_init_mutex_ held.
+    if (service_stopped_.load() || audio_engine_initialized_) {
+        return;
+    }
+    if (engine_init_failures_ > kMaxEngineInitRetries) {
+        ESP_LOGE(TAG,
+                 "Audio engine init failed %d times, giving up auto-retry; "
+                 "wake word off, long-press voice path remains",
+                 engine_init_failures_);
+        return;
+    }
+    if (engine_retry_scheduled_.exchange(true)) {
+        return;
+    }
+    const int delay_ms = kEngineInitRetryDelaysMs[engine_init_failures_ - 1];
+    engine_retry_delay_ms_.store(delay_ms);
+    // Low priority: FST build must not starve the gauge UI (prio 5) or
+    // audio input (prio 8). 8 KB stack for the esp-sr init call chain.
+    BaseType_t ret = xTaskCreate(
+        [](void* arg) {
+            auto* service = static_cast<AudioService*>(arg);
+            vTaskDelay(pdMS_TO_TICKS(service->engine_retry_delay_ms_.load()));
+            // Clear before the attempt so a failure inside it can schedule
+            // the next backoff step.
+            service->engine_retry_scheduled_.store(false);
+            if (service->service_stopped_.load() || service->audio_engine_initialized_) {
+                vTaskDelete(nullptr);
+                return;
+            }
+            ESP_LOGI(TAG, "Retrying audio engine init");
+            if (service->InitializeAudioEngine() && service->wake_word_desired_.load()) {
+                service->EnableWakeWordDetection(true);
+            }
+            vTaskDelete(nullptr);
+        },
+        "engine_retry", 8192, this, 2, nullptr);
+    if (ret != pdPASS) {
+        engine_retry_scheduled_.store(false);
+        ESP_LOGE(TAG, "Failed to create engine init retry task");
+        return;
+    }
+    ESP_LOGW(TAG, "Audio engine init retry %d/%d in %d ms", engine_init_failures_,
+             kMaxEngineInitRetries, delay_ms);
 }

@@ -3,6 +3,7 @@
 #include "system_info.h"
 #include "assets.h"
 
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_mn_iface.h>
 #include <esp_mn_models.h>
@@ -117,15 +118,74 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     }
 
     multinet_ = esp_mn_handle_from_name(mn_name_);
+    if (multinet_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to get multinet handle for %s", mn_name_);
+        return false;
+    }
     multinet_model_data_ = multinet_->create(mn_name_, duration_);
+    if (multinet_model_data_ == nullptr) {
+        // fix22: previously unchecked; a null model data crashed in
+        // set_det_threshold instead of degrading to no wake word.
+        ESP_LOGE(TAG, "Failed to create multinet model data (internal free=%u largest=%u)",
+                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        return false;
+    }
+    // Cleanup helper: leave no half-built state behind so a later retry
+    // (AudioService backoff) starts from a clean slate.
+    auto fail_cleanup = [this]() {
+        esp_mn_commands_clear();
+        if (multinet_model_data_ != nullptr) {
+            multinet_->destroy(multinet_model_data_);
+            multinet_model_data_ = nullptr;
+        }
+        return false;
+    };
+
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
-    input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
+    int samp_chunksize = multinet_->get_samp_chunksize(multinet_model_data_);
+    if (samp_chunksize <= 0) {
+        ESP_LOGE(TAG, "Invalid multinet sample chunk size %d", samp_chunksize);
+        return fail_cleanup();
+    }
+    input_buffer_.reserve(samp_chunksize);
+
+    // fix22 (Abort A): FST build (esp_mn_commands_update) is the internal
+    // heap transient peak that used to abort at ~6.4 s. Log heap around
+    // it (same format as Before/After AFE create) and refuse to start it
+    // when internal heap is clearly too low; AudioService retries with
+    // backoff and wake word simply stays off meanwhile. Thresholds match
+    // AudioService's engine-init gate; calibrate from these logs.
+    ESP_LOGI(TAG, "Before FST build: free=%u min=%u largest=%u",
+             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 40 * 1024 ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 12 * 1024) {
+        ESP_LOGW(TAG, "Deferring FST build: internal heap below gate (free>=%u largest>=%u)",
+                 40 * 1024, 12 * 1024);
+        return fail_cleanup();
+    }
+
     esp_mn_commands_clear();
     for (int i = 0; i < commands_.size(); i++) {
-        esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        esp_err_t err = esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "esp_mn_commands_add(%s) failed: %d", commands_[i].command.c_str(),
+                     err);
+            return fail_cleanup();
+        }
     }
-    esp_mn_commands_update();
-    
+    esp_mn_error_t* mn_error = esp_mn_commands_update();
+    ESP_LOGI(TAG, "After FST build: free=%u min=%u largest=%u",
+             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    if (mn_error != nullptr) {
+        ESP_LOGE(TAG, "esp_mn_commands_update reported unparsable commands");
+        return fail_cleanup();
+    }
+
     multinet_->print_active_speech_commands(multinet_model_data_);
 #if CONFIG_SEND_WAKE_WORD_DATA
     if (!wake_word_audio_cache_.Initialize(16000 * 2)) {

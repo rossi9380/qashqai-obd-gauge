@@ -55,6 +55,19 @@ static void actLong3() {
     return;
   }
   if (g_vd.dtcCount > 0) {
+    // fix22 清码防误触: 第一次长按3秒只上屏确认 (10秒窗口), 窗口内再长按3秒
+    // 才真清。停车想唤醒按过头不会误清存码/误重置就绪。串口 CLEARDTC 不受此限。
+    static uint32_t s_clearArmMs = 0;
+    uint32_t now = millis();
+    if (s_clearArmMs == 0 || (uint32_t)(now - s_clearArmMs) > 10000) {
+      s_clearArmMs = now;
+      char buf[48];
+      snprintf(buf, sizeof buf, "清存码%u个? 再长按3秒确认", g_vd.dtcCount);
+      uiShowAlertHold(buf, C_AMBER, 10000);  // fix22 与确认窗口同长
+      Serial.println("[DTC] 清码待确认: 10秒内再长按3秒执行");
+      return;
+    }
+    s_clearArmMs = 0;
     doClearDtc();
     return;
   }
@@ -63,6 +76,8 @@ static void actLong3() {
 // ---------------- IO3 状态机 ----------------
 static bool s_btnLast = true;  // INPUT_PULLUP: HIGH=松开
 static uint32_t s_btnDownMs = 0;
+static uint32_t s_lastActivityMs = 0;  // fix23
+uint32_t inputLastActivityMs() { return s_lastActivityMs; }
 
 void inputTask() {
   // 动作按松开时的总按住时长判定 (避免 3 秒长按在 1 秒处先触发长按 1 秒的冲突):
@@ -71,6 +86,7 @@ void inputTask() {
   uint32_t now = millis();
   if (pressed && s_btnLast) {  // 按下
     s_btnDownMs = now;
+    s_lastActivityMs = now;  // fix23
   }
   if (!pressed && !s_btnLast) {  // 松开
     uint32_t dur = now - s_btnDownMs;

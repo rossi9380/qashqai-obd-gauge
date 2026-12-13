@@ -81,4 +81,16 @@ g++ -std=c++17 test_fix17.cc -o test_fix17
 echo "=== test_font_exp (字体实验: 灰度字库/调用点, fix17 更新 9 项旧断言) ==="
 g++ -std=c++17 -I"$BOARD/gauge" test_font_exp.cc -o test_font_exp
 ./test_font_exp "$BOARD/gauge" "$BOARD"
+echo "=== test_fix21 (shutdown summary page timing + source checks) ==="
+g++ -std=c++17 test_fix21.cc -o test_fix21
+./test_fix21 "$BOARD/gauge" "$BOARD"
+echo "=== test_fix21b (GPS/network unified clock, real clocksrc.cpp) ==="
+g++ -std=c++17 -I"$BOARD/gauge" test_fix21b.cc "$BOARD/gauge/clocksrc.cpp" -o test_fix21b
+./test_fix21b "$BOARD/gauge" "$BOARD"
+echo "=== test_fix22 (audit fixes source checks) ==="
+g++ -std=c++17 test_fix22.cc -o test_fix22
+./test_fix22 "$BOARD/gauge" "$BOARD" ".."
+echo "=== test_fix23 (deep sleep + weather retry) ==="
+g++ -std=c++17 -I"$BOARD/gauge" test_fix23.cc -o test_fix23
+./test_fix23 "$BOARD/gauge" "$BOARD"
 echo "=== ALL HOST TESTS DONE ==="

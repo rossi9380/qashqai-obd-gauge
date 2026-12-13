@@ -34,7 +34,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "author_mark.h"
 #include "canbus.h"
 #include "obd.h"
 #include "sensors.h"
@@ -667,14 +666,13 @@ static void resolveRow(const DiagRow& r, char* buf, size_t n, DiagStatus& st) {
       return;
     }
     case SRC_SYS_EPOCH_HEAP: {
-      // F-4 (方案 A, 待 GPT 与方案 B 二选一裁定): EPOCH 是 NVS 上次保存的 GPS 时间
-      // (熄火边沿写, 见 main.cpp:342-348), 不是当前时间, 标签改为 LAST EPOCH。
-      // 行宽已满 26 字, 堆值去标签裸显 (尾部 "120K" 即空闲堆 KB); 当前 GPS 时间见 D5 行。
-      fmtMemKB(diagMemHeapFree(), b, sizeof b);
-      if (g_persist.lastGpsEpoch != 0)
-        snprintf(buf, n, "LAST EPOCH %lu %s", (unsigned long)g_persist.lastGpsEpoch, b);
-      else snprintf(buf, n, "LAST EPOCH -- %s", b);
-      st = DIAG_OK;
+      // fix22: 原 LAST EPOCH 行改内部堆三数 (Abort A关键数实车可见):
+      // HEAP <空闲KB> MIN <最低水位B> LARG <最大连续块KB>。MIN<8K 标WARN。
+      uint32_t mn = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+      fmtMemKB(heap_caps_get_free_size(MALLOC_CAP_INTERNAL), b, sizeof b);
+      fmtMemKB(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), c, sizeof c);
+      snprintf(buf, n, "HEAP %s MIN %lu LARG %s", b, (unsigned long)mn, c);
+      st = mn < 8192 ? DIAG_WARN : DIAG_OK;
       return;
     }
     case SRC_SYS_TRIP_MEM: {
@@ -833,7 +831,6 @@ void diagDraw() {
     tft.setTextFont(2);
     tft.setTextColor(C_TEXT, C_TEXT);  // 透明底
     tft.drawString("SYSTEM DIAGNOSTICS", 4, 1);
-    (void)gaugeAuthorVisibleMark();  // keep embedded author mark linked; not displayed
     // 六区: 按表顺序绘制, 每区头只画一次
     uint8_t drawnSec = 255;
     uint8_t lineIdx[6] = {0, 0, 0, 0, 0, 0};

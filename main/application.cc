@@ -167,6 +167,39 @@ void Application::Initialize() {
         }
     });
 
+#ifdef CONFIG_BOARD_TYPE_ES3N28P_GAUGE
+    // fix22 (Abort A root fix): build the wake-word engine (MultiNet FST +
+    // AFE) now, before StartNetwork() lets WiFi/LWIP/TLS allocate internal
+    // SRAM. Previously the engine was lazily built on first entering Idle
+    // (~6.4 s, right after MQTT activation), and the FST transient peak
+    // drove internal heap minimum to 16 B, aborting into a reboot loop.
+    // Codec is already started (audio_service_.Start() above) and the
+    // gauge UI runs in its own higher-priority task (prio 5 vs app_main),
+    // so the ~1 s FST build does not block the gauge first screen.
+    // Detection itself is not enabled here; HandleStateChangedEvent still
+    // turns it on at Idle, now without the FST peak. Failure only defers
+    // wake-word availability (backoff retry in AudioService); network
+    // start and the long-press voice path are unaffected.
+    //
+    // The speech models live in the assets partition (this board has no
+    // "model" partition), normally loaded by CheckAssetsVersion() during
+    // activation. Apply assets now so SetModelsList() happens before
+    // preinit; preinitializing with no models would build a wake-less
+    // engine and block the later model load. LoadSrmodelsFromIndex() is
+    // idempotent, so the activation-time Apply() will not reload models
+    // under the running engine. If assets/models are unavailable, skip
+    // preinit and keep the old lazy path.
+    auto& assets = Assets::GetInstance();
+    if (assets.partition_valid()) {
+        assets.Apply();
+    }
+    if (assets.models_loaded()) {
+        audio_service_.PreinitializeAudioEngine();
+    } else {
+        ESP_LOGW(TAG, "Speech models not loaded, deferring audio engine init to activation");
+    }
+#endif
+
     // Start network asynchronously
     board.StartNetwork();
 

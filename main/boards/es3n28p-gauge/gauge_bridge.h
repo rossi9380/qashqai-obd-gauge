@@ -12,7 +12,9 @@
 //  7. OTA 门禁（仅熄火且车速 0 时允许升级）
 //  8. 壁纸下载触发（gauge.set_wallpaper → 后台任务下载并解码，见 gauge_wallpaper）
 //  9. 语音换仪表（gauge.next_page：0-9 循环，小智/诊断回 0，成功响切页音）
-//  10. B/C 组接线口（Tick 末 DriveExt_Tick()；RegisterMcpTools 末
+//  10. 家里状态只读（gauge.home_status：读 netfetch 回填的家里快照缓存；
+//      未同步到返回 available=false，不编数）
+//  11. B/C 组接线口（Tick 末 DriveExt_Tick()；RegisterMcpTools 末
 //      DriveExt_RegisterMcpTools() + OtaGauge_RegisterMcpTools()；
 //      UpdateSnapshot 调 DriveExt_Readout() 填驾驶扩展字段）
 // 线程归属：Tick/WakeXiaozhi 由仪表任务调；MCP 工具由小智主任务调；
@@ -26,8 +28,15 @@
 #include <mutex>
 #include <string>
 
+#include "gauge_page_xiaozhi.h"  // HomeSnapshot（家里快照；仅结构体，无循环依赖）
 
 // ---- 小智聊天状态（供小智页绘制；GaugeDisplay 写，仪表任务读） ----
+// fix23 唤醒反馈状态层 (用户: 叫小智不知道听见没有): 唤醒词/长按
+// 命中立即滴一声+切小智页+大号状态覆盖层。Listening=我在听(声波
+// 动画), Thinking=识别到用户说话等回复(转圈), NoHear=聆听结束没
+// 识别到说话(没听清, 显示 2.5 秒恢复)。不改小智页布局, 只加覆盖层。
+enum class WakeFeedback : uint8_t { None = 0, Listening, Thinking, NoHear };
+
 enum class GaugeChatState : uint8_t {
   Idle = 0,      // 待机
   Listening,     // 聆听中
@@ -59,8 +68,10 @@ struct GaugeSnapshot {
   float maxCoolantC = 0;     // 本趟最高水温
   float maxRpm = 0;          // 本趟最高转速
   float maxSpeedKmh = 0;     // 本趟最高速度
-  uint8_t dtcCount = 0;      // 故障码数
-  char dtcCodes[6][6] = {};  // 故障码（"P0301"）
+  uint8_t dtcCount = 0;      // 存码数 (Mode 03)
+  char dtcCodes[6][6] = {};  // 存码（"P0301"）
+  bool dtcReadOk = false;    // fix22: 存码是否成功读到 (未读到 dtcCount 无意义)
+  int milState = -1;         // fix22: 故障灯 -1未知/0未亮/1亮 (PID 0x01 bit7)
   bool hasGps = false;       // GPS 已定位
   float gpsSpeedKmh = 0;     // GPS 车速
   float cabinTempC = 0;      // 车内温度（DS18B20）
@@ -83,6 +94,10 @@ class GaugeBridge {
   void WakeXiaozhi();    // 长按 1 秒（input.cpp actLong1）：切小智页 + 开始聆听
   void EnterWifiConfigMode();  // P2：串口 WIFICFG 命令：用户主动进配网模式（本板无配网按钮，这是唯一用户主动入口）
   void OnChatActivity(); // 聊天有活动（状态变/消息到，GaugeDisplay 调）：刷新 20s 空闲计时
+  // fix23 唤醒反馈: 仪表任务每 loop 取走待处理标志 (滴一声+切小智页)
+  bool TakeWakeFeedbackPending();
+  WakeFeedback GetWakeFeedback(uint32_t* sinceMs = nullptr);
+  void NoteUserMessage();  // GaugeDisplay role=user 时调: 转思考态
 
   // --- 小智侧（主任务 / MCP 工具） ---
   GaugeSnapshot GetSnapshot();
@@ -96,6 +111,8 @@ class GaugeBridge {
   void SetChatMessageOnly(const char* msg);  // L: 只改消息不碰状态 (单次加锁, 避免读-写两次加锁间状态被改)
   void SwitchPage(uint8_t page);                      // 语音/MCP 切页（0-10；跨任务经 pending）
   uint8_t NextPage();  // 语音换仪表：0-9 循环，10/11 回 0；成功响切页音；返回目标页
+  void SetHomeSnapshot(const HomeSnapshot& h);  // netfetch 回填家里快照（供 gauge.home_status 读）
+  bool GetHomeSnapshot(HomeSnapshot* out);      // 有缓存返回 true，否则 false（未同步到）
   uint8_t TakePendingPage();                          // 仪表任务每 loop 取走（0xFF=无）
   bool CanUpgradeFirmware();                          // OTA 门禁：仅熄火且车速 0
   std::string GetTripSummary();                       // 行程总结文本
@@ -122,6 +139,8 @@ class GaugeBridge {
 
   std::mutex mutex_;
   GaugeSnapshot snapshot_;
+  HomeSnapshot homeSnapshot_;       // 家里快照（netfetch 回填；未同步到时 homeSnapshotValid_=false）
+  bool homeSnapshotValid_ = false;
   GaugeChatState chatState_ = GaugeChatState::Idle;
   std::string chatMessage_;
   uint32_t chatMessageMs_ = 0;  // fix17: 消息写入时刻, Idle 清除时序保护用
@@ -155,4 +174,9 @@ class GaugeBridge {
   // v17: 20 秒空闲回落只在长按唤醒进入时生效。短按循环进小智页是正常仪表页，
   // 不自动踢回。WakeXiaozhi() 置 true；离开小智页时 CheckIdleReturn() 清掉。
   std::atomic<bool> wakeEntry_{false};
+  // fix23 唤醒反馈 (atomic: 主任务写状态, 仪表任务读/消费)
+  std::atomic<uint8_t> wakeFeedback_{0};
+  std::atomic<uint32_t> wakeFeedbackSinceMs_{0};
+  std::atomic<bool> wakeFeedbackPending_{false};
+  std::atomic<bool> wakeHeardUser_{false};
 };

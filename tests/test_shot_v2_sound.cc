@@ -742,7 +742,7 @@ int main(int argc, char** argv) {
     size_t b = mainCpp.find("\n}\n", a);
     std::string help = (a != std::string::npos && b != std::string::npos)
                        ? mainCpp.substr(a, b - a) : std::string();
-    CHECK(countSub(help, "Serial.println") == 22, "src HELP is 22 lines (21 + fix17 GPSRAW)");
+    CHECK(countSub(help, "Serial.println") == 23, "src HELP is 23 lines (22 + fix23 SLEEP)");
     CHECK(contains(help, "WIFICFG"), "src HELP lists WIFICFG");
     CHECK(contains(help, "WIFISAVE"), "src HELP lists WIFISAVE");
     CHECK(contains(help, "GPSSTAT"), "src HELP lists GPSSTAT");
@@ -826,14 +826,14 @@ int main(int argc, char** argv) {
   CHECK(contains(mainCpp, "#include <ssid_manager.h>"), "src P2: main.cpp includes ssid_manager.h");
 
   // ---------- 安全报警本地提示音落点断言（2026-12-08 GPT 建议补全） ----------
-  CHECK(contains(audioH, "void audioSafetyBeep();"), "src ALARM safety: audioSafetyBeep declared");
+  CHECK(contains(audioH, "void audioSafetyBeep(const char* bannerTxt);"), "src ALARM safety: audioSafetyBeep declared (fix21 banner txt)");
   CHECK(contains(audioCpp, "SAFETY_BEEPS_PER_GROUP 2"), "src ALARM safety: 2 beeps per group");
   CHECK(contains(audioCpp, "s_safetyReq"), "src ALARM safety: one-shot request flag exists");
-  CHECK(contains(audioCpp, "else if (s_safetyReq) kind = ALARM_SAFETY;"),
+  CHECK(contains(audioCpp, "else if (s_safetyReq) kind = AUDIO_ALARM_SAFETY;"),
         "src ALARM safety: priority RPM > SAFETY > WARM");
-  CHECK(contains(audioCpp, "if (s_kind == ALARM_SAFETY) s_safetyReq = false;"),
+  CHECK(contains(audioCpp, "if (s_kind == AUDIO_ALARM_SAFETY) s_safetyReq = false;"),
         "src ALARM safety: request consumed after group");
-  CHECK(contains(bridgeCc, "if (kind == 0 || kind == 1) audioSafetyBeep();"),
+  CHECK(contains(bridgeCc, "audioSafetyBeep(banner);"),
         "src ALARM safety: FireAlarm beeps for water/voltage only");
 
   printf("test_shot_v2_sound: %d pass, %d fail\n", g_pass, g_fail);

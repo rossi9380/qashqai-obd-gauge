@@ -82,6 +82,8 @@ void GaugeBridge::UpdateSnapshot() {
   s.maxRpm = g_vd.tripMaxRpm;
   s.maxSpeedKmh = g_vd.tripMaxSpeed;
   s.dtcCount = g_vd.dtcCount;
+  s.dtcReadOk = g_vd.dtcReadOk && !g_vd.dtcIncomplete;
+  s.milState = !obdPidValid(P_MIL) ? -1 : (obdMilOn() ? 1 : 0);  // fix22
   for (int i = 0; i < 6; i++) {
     memcpy(s.dtcCodes[i], g_vd.dtcCodes[i], 6);
   }
@@ -154,7 +156,18 @@ void GaugeBridge::FireAlarm(int kind, const std::string& text) {
   // 安全类报警（0 水温 / 1 电压）另加本地提示音：云端 TTS 须联网，随身 WiFi
   // 没开时只剩字幕条；本地 2 声组经音频状态机播，不抢占小智语音通道。
   // kind 2（新增故障码）只是提示，不加本地音。
-  if (kind == 0 || kind == 1) audioSafetyBeep();
+  // fix21: 横幅文案带真实数值随 2 声一起触发 (uiDrawBanners 顶部横幅,
+  // 解除后保持 2 秒消失); 数值取触发当刻 g_vd 实测, 不编数。
+  if (kind == 0 || kind == 1) {
+    char banner[48];
+    if (kind == 0)
+      snprintf(banner, sizeof banner, "水温过高 %.0f°C", g_vd.coolant);
+    else if (g_vd.voltage < kAlarmVoltLow)
+      snprintf(banner, sizeof banner, "电压过低 %.1fV", g_vd.voltage);
+    else
+      snprintf(banner, sizeof banner, "电压过高 %.1fV", g_vd.voltage);
+    audioSafetyBeep(banner);
+  }
 }
 
 void GaugeBridge::CheckEngineOff() {
@@ -198,6 +211,12 @@ void GaugeBridge::CheckIdleReturn() {
 
 void GaugeBridge::WakeXiaozhi() {
   // 仪表任务调：切小智页（UI 归属仪表任务）+ 开始聆听（事件位，线程安全）
+  // fix23 长按唤醒同反馈: 立即聆听覆盖层 + 滴一声 (pending 由
+  // 仪表任务 loop 消费, 与唤醒词路径同口径, 不等状态机进 Listening)。
+  wakeHeardUser_ = false;
+  wakeFeedback_ = (uint8_t)WakeFeedback::Listening;
+  wakeFeedbackSinceMs_ = millis();
+  wakeFeedbackPending_ = true;
   wakeEntry_ = true;  // v17: 唤醒进入，20 秒空闲回落生效
   uiEnterXiaozhiPage();
   lastChatActivityMs_ = millis();
@@ -225,6 +244,23 @@ GaugeSnapshot GaugeBridge::GetSnapshot() {
   return snapshot_;
 }
 
+// 家里快照缓存（功能 7a）：netfetch 取到 hub 数据后回填；fix21 取不到
+// 不回填、保留上次值（与 xiaozhiPageSetHome 同步），从未取到时
+// homeSnapshotValid_=false。写侧 netfetch 任务，读侧 MCP 工具（主任务），
+// mutex_ 保护。
+void GaugeBridge::SetHomeSnapshot(const HomeSnapshot& h) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  homeSnapshot_ = h;
+  homeSnapshotValid_ = true;
+}
+
+bool GaugeBridge::GetHomeSnapshot(HomeSnapshot* out) {
+  if (!out) return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!homeSnapshotValid_) return false;
+  *out = homeSnapshot_;
+  return true;
+}
 
 GaugeChatState GaugeBridge::GetChatState() {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -245,7 +281,55 @@ std::string GaugeBridge::GetChatMessage() {
   return chatMessage_;
 }
 
+bool GaugeBridge::TakeWakeFeedbackPending() {
+  return wakeFeedbackPending_.exchange(false);
+}
+WakeFeedback GaugeBridge::GetWakeFeedback(uint32_t* sinceMs) {
+  if (sinceMs) *sinceMs = wakeFeedbackSinceMs_.load();
+  WakeFeedback f = (WakeFeedback)wakeFeedback_.load();
+  // 没听清显示 2.5 秒自动恢复 (读侧判定, 不依赖状态机再来事件)
+  if (f == WakeFeedback::NoHear &&
+      (uint32_t)(millis() - wakeFeedbackSinceMs_.load()) >= 2500) {
+    wakeFeedback_ = (uint8_t)WakeFeedback::None;
+    return WakeFeedback::None;
+  }
+  return f;
+}
+void GaugeBridge::NoteUserMessage() {
+  wakeHeardUser_ = true;
+  if ((WakeFeedback)wakeFeedback_.load() == WakeFeedback::Listening) {
+    wakeFeedback_ = (uint8_t)WakeFeedback::Thinking;
+    wakeFeedbackSinceMs_ = millis();
+  }
+  OnChatActivity();
+}
+
 void GaugeBridge::SetChatState(GaugeChatState s, const char* msg) {
+  GaugeChatState prev;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    prev = chatState_;
+  }
+  // fix23 唤醒反馈状态迁移 (锁外 atomic, 不与 mutex_ 嵌套):
+  if (s == GaugeChatState::Listening && prev != GaugeChatState::Listening) {
+    // 唤醒词命中进聆听 (长按已提前置位时只刷新 pending 滴一声/切页,
+    // heardUser 不清: 长按后状态机随后进 Listening 是同一次唤醒)
+    if ((WakeFeedback)wakeFeedback_.load() != WakeFeedback::Listening) {
+      wakeHeardUser_ = false;
+      wakeFeedbackSinceMs_ = millis();
+    }
+    wakeFeedback_ = (uint8_t)WakeFeedback::Listening;
+    wakeFeedbackPending_ = true;
+  } else if (s == GaugeChatState::Speaking) {
+    wakeFeedback_ = (uint8_t)WakeFeedback::None;  // 开始回答, 覆盖层撤
+  } else if (s == GaugeChatState::Idle && prev == GaugeChatState::Listening) {
+    if (!wakeHeardUser_.load()) {
+      wakeFeedback_ = (uint8_t)WakeFeedback::NoHear;  // 没说话/没识别
+      wakeFeedbackSinceMs_ = millis();
+    } else {
+      wakeFeedback_ = (uint8_t)WakeFeedback::None;
+    }
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   chatState_ = s;
   if (msg) { chatMessage_ = msg; chatMessageMs_ = millis(); }
@@ -361,9 +445,9 @@ bool GaugeBridge::AddMemo(const std::string& text) {
   }
   // 时间戳（GPS 时间有效时加 "MM-DD HH:MM " 前缀）
   char entry[256];
-  if (g_vd.gpsTimeValid) {
-    snprintf(entry, sizeof entry, "%02u-%02u %02u:%02u %s", g_vd.gpsMon, g_vd.gpsDay,
-             g_vd.gpsHour, g_vd.gpsMin, clean.c_str());
+  if (g_vd.clkValid) {
+    snprintf(entry, sizeof entry, "%02u-%02u %02u:%02u %s", g_vd.clkMon, g_vd.clkDay,
+             g_vd.clkHour, g_vd.clkMin, clean.c_str());
   } else {
     snprintf(entry, sizeof entry, "%s", clean.c_str());
   }
@@ -476,12 +560,17 @@ void GaugeBridge::RegisterMcpTools() {
                 cJSON* json = cJSON_CreateObject();
                 cJSON_AddBoolToObject(json, "linked", s.linked);
                 cJSON_AddBoolToObject(json, "engine_on", s.engineOn);
-                cJSON_AddNumberToObject(json, "speed_kmh", s.speedKmh);
-                cJSON_AddNumberToObject(json, "rpm", s.rpm);
-                cJSON_AddNumberToObject(json, "coolant_c", s.coolantC);
-                cJSON_AddNumberToObject(json, "battery_v", s.batteryV);
-                cJSON_AddNumberToObject(json, "inst_fuel_l100km", s.instFuel);
-                cJSON_AddNumberToObject(json, "avg_fuel_l100km", s.avgFuel);
+                // fix22 新鲜门控: ECU 未连时实时量一律 null, 不把冻结旧值念成实时。
+                auto addLive = [&](const char* k, float v) {
+                  if (s.linked) cJSON_AddNumberToObject(json, k, v);
+                  else cJSON_AddNullToObject(json, k);
+                };
+                addLive("speed_kmh", s.speedKmh);
+                addLive("rpm", s.rpm);
+                addLive("coolant_c", s.coolantC);
+                addLive("battery_v", s.batteryV);
+                addLive("inst_fuel_l100km", s.instFuel);
+                addLive("avg_fuel_l100km", s.avgFuel);
                 cJSON_AddNumberToObject(json, "trip_km", s.tripKm);
                 cJSON_AddNumberToObject(json, "trip_sec", (double)s.tripSec);
                 cJSON_AddNumberToObject(json, "odo_km", s.odoKm);
@@ -489,13 +578,25 @@ void GaugeBridge::RegisterMcpTools() {
                 cJSON_AddNumberToObject(json, "max_rpm", s.maxRpm);
                 cJSON_AddNumberToObject(json, "max_speed_kmh", s.maxSpeedKmh);
                 cJSON_AddNumberToObject(json, "dtc_count", s.dtcCount);
+                cJSON_AddBoolToObject(json, "dtc_read_ok", s.dtcReadOk);
+                // fix22: 存码口径。mil_on null=未知; 存码+灯未亮=历史残留, 非当前故障。
+                if (s.milState < 0) cJSON_AddNullToObject(json, "mil_on");
+                else cJSON_AddBoolToObject(json, "mil_on", s.milState == 1);
+                cJSON_AddStringToObject(json, "dtc_note",
+                    !s.dtcReadOk ? "存码未读到" :
+                    s.dtcCount == 0 ? "无存码" :
+                    s.milState == 1 ? "故障灯已亮, 当前故障" :
+                    s.milState == 0 ? "存码, 故障灯未亮, 多为历史残留" :
+                                      "存码, 故障灯状态未知");
                 cJSON* codes = cJSON_AddArrayToObject(json, "dtc_codes");
                 for (int i = 0; i < s.dtcCount && i < 6; i++) {
                   cJSON_AddItemToArray(codes, cJSON_CreateString(s.dtcCodes[i]));
                 }
                 cJSON_AddBoolToObject(json, "has_gps", s.hasGps);
-                cJSON_AddNumberToObject(json, "gps_speed_kmh", s.gpsSpeedKmh);
-                cJSON_AddNumberToObject(json, "cabin_temp_c", s.cabinTempC);
+                if (s.hasGps) cJSON_AddNumberToObject(json, "gps_speed_kmh", s.gpsSpeedKmh);
+                else cJSON_AddNullToObject(json, "gps_speed_kmh");
+                if (s.hasCabinTemp) cJSON_AddNumberToObject(json, "cabin_temp_c", s.cabinTempC);
+                else cJSON_AddNullToObject(json, "cabin_temp_c");
                 cJSON_AddBoolToObject(json, "has_cabin_temp", s.hasCabinTemp);
                 cJSON_AddNumberToObject(json, "page", s.page);
                 // B 组驾驶扩展（-1 = 无数据，调用方按无数据处理，不编数）
@@ -530,10 +631,10 @@ void GaugeBridge::RegisterMcpTools() {
                   snprintf(buf, sizeof buf, "电压 %.1f 伏", s.batteryV);
                 } else if (field == "inst_fuel") {
                   if (!s.linked || s.instFuel <= 0.01f) return std::string("--");
-                  snprintf(buf, sizeof buf, "瞬时油耗 %.1f 升每百公里", s.instFuel);
+                  snprintf(buf, sizeof buf, "瞬时油耗约 %.1f 升每百公里，估算值", s.instFuel);
                 } else if (field == "avg_fuel") {
                   if (!s.linked || s.avgFuel <= 0.01f) return std::string("--");
-                  snprintf(buf, sizeof buf, "平均油耗 %.1f 升每百公里", s.avgFuel);
+                  snprintf(buf, sizeof buf, "平均油耗约 %.1f 升每百公里，估算值", s.avgFuel);
                 } else if (field == "trip_km") {
                   snprintf(buf, sizeof buf, "本趟 %.1f 公里", s.tripKm);
                 } else if (field == "trip_time") {
@@ -551,7 +652,15 @@ void GaugeBridge::RegisterMcpTools() {
                   if (s.maxSpeedKmh <= 0.01f) return std::string("--");
                   snprintf(buf, sizeof buf, "本趟最高速度 %.0f 公里每小时", s.maxSpeedKmh);
                 } else if (field == "dtc_count") {
-                  snprintf(buf, sizeof buf, "故障码 %d 个", (int)s.dtcCount);
+                  // fix22 存码措辞: 灯未亮不报成当前故障
+                  if (!s.dtcReadOk) return std::string("存码未读到");
+                  if (s.dtcCount == 0) return std::string("无存码，故障灯未亮");
+                  if (s.milState == 1)
+                    snprintf(buf, sizeof buf, "故障灯已亮，存码 %d 个", (int)s.dtcCount);
+                  else if (s.milState == 0)
+                    snprintf(buf, sizeof buf, "存码 %d 个，故障灯未亮，多为历史残留", (int)s.dtcCount);
+                  else
+                    snprintf(buf, sizeof buf, "存码 %d 个，故障灯状态未知", (int)s.dtcCount);
                 } else if (field == "cabin_temp") {
                   if (!s.hasCabinTemp) return std::string("--");
                   snprintf(buf, sizeof buf, "车内温度 %.1f 度", s.cabinTempC);
@@ -583,6 +692,34 @@ void GaugeBridge::RegisterMcpTools() {
                 return (int)NextPage();
               });
 
+  // 家里状态（功能 7a，只读）：灯光开/关数、客厅温度、服务器/服务状态。
+  // 免鉴权、无令牌）经 SetHomeSnapshot 回填的缓存；未同步到返回 available=false。
+  mcp.AddTool("gauge.home_status", "读家里状态（只读）：灯光开/关数、客厅温度、服务器/服务状态；未同步到返回未就绪",
+              PropertyList(), [this](const PropertyList& props) -> ReturnValue {
+                HomeSnapshot h;
+                cJSON* json = cJSON_CreateObject();
+                if (!GetHomeSnapshot(&h)) {
+                  cJSON_AddBoolToObject(json, "available", false);
+                  cJSON_AddItemToObject(json, "message",
+                                        cJSON_CreateString("家里状态尚未同步到，等联网取数后重试"));
+                  return json;
+                }
+                cJSON_AddBoolToObject(json, "available", true);
+                cJSON_AddBoolToObject(json, "online", h.online);
+                cJSON_AddNumberToObject(json, "lights_on", h.lightsOn);
+                cJSON_AddNumberToObject(json, "lights_off", h.lightsOff);
+                if (h.hasLivingTemp)
+                  cJSON_AddNumberToObject(json, "living_temp_c", h.livingTempC);
+                else
+                  cJSON_AddItemToObject(json, "living_temp_c", cJSON_CreateString("--"));
+                cJSON_AddBoolToObject(json, "server_ok", h.serverOk);
+                cJSON_AddBoolToObject(json, "has_server", h.hasServer);
+                cJSON_AddNumberToObject(json, "hub_ok", h.hubOk);
+                cJSON_AddNumberToObject(json, "hub_total", h.hubTotal);
+                cJSON_AddBoolToObject(json, "has_hub", h.hasHub);
+                return json;
+              });
+
   // 故障码讲解：查中文对照表（含义 + 严重程度 + 能否继续行驶）
   mcp.AddTool("gauge.explain_dtc", "讲解故障码：含义、严重程度、能否继续行驶；不给码则讲当前全部故障码",
               PropertyList({
@@ -607,9 +744,15 @@ void GaugeBridge::RegisterMcpTools() {
                 if (!code.empty()) {
                   out = explainOne(code.c_str());
                 } else {
-                  if (s.dtcCount == 0) {
-                    out = "当前没有故障码";
+                  if (!s.dtcReadOk) {
+                    out = "存码未读到，无法确认";
+                  } else if (s.dtcCount == 0) {
+                    out = "无存码，故障灯未亮";
                   } else {
+                    // fix22: 先报灯态, 再逐个讲码
+                    out = s.milState == 1 ? "故障灯已亮，存码如下：" :
+                          s.milState == 0 ? "存码，故障灯未亮，多为历史残留：" :
+                                            "存码，故障灯状态未知：";
                     for (int i = 0; i < s.dtcCount && i < 6; i++) {
                       if (i > 0) out += "；";
                       out += explainOne(s.dtcCodes[i]);

@@ -68,7 +68,7 @@ enum VbSlot : uint8_t {
 // ---------------- 通用小件 ----------------
 // 顶角时间: GPS 时间 (与其他页同规则), 无时间显示 "--:--"。
 static void vbTimeStr(char* buf, size_t n) {
-  if (g_vd.gpsTimeValid) snprintf(buf, n, "%02u:%02u", g_vd.gpsHour, g_vd.gpsMin);
+  if (g_vd.clkValid) snprintf(buf, n, "%02u:%02u", g_vd.clkHour, g_vd.clkMin);  // fix21b 统一时钟
   else snprintf(buf, n, "--:--");
 }
 
@@ -995,9 +995,14 @@ static void vbArc2CoolBar() {
     if (f > 1) f = 1;
     px = (int)(f * 58.0f + 0.5f);
   }
-  if (px == s_arc2CoolPx) return;
+  int cachePx = ok ? px : -2;  // fix22: 无数据与低温空条分开缓存
+  if (cachePx == s_arc2CoolPx) return;
   TFT_eSPI& tft = uiTft();
   for (int x = 22; x <= 79; x++) {
+    if (!ok) {  // fix22: 无数据整条灰, 不留深青残段误读为有水温
+      tft.fillRect(x, 186, 1, 10, VB_RGB(48, 48, 48));
+      continue;
+    }
     float t = (float)(x - 22) / 57.0f;
     int r = (int)(90 + (55 - 90) * t + 0.5f);
     int g = (int)(130 + (172 - 130) * t + 0.5f);
@@ -1005,7 +1010,7 @@ static void vbArc2CoolBar() {
     if (x - 22 >= px) { r = r / 4; g = g / 4; b = b / 4; }
     tft.fillRect(x, 186, 1, 10, VB_RGB(r, g, b));
   }
-  s_arc2CoolPx = px;
+  s_arc2CoolPx = cachePx;
 }
 // 转速页直线条渐变色 + PID 有效判定 (fix9 保留, 供转速页/底栏用)。
 static bool arc2PidOk(PidIdx idx) {
@@ -1086,7 +1091,7 @@ static void vbArc2Dynamic() {
   // 写法与 Round 页一致 (有效 %.0f, 无效 "--")。
   if (g_vd.cabinValid) snprintf(b, sizeof b, "%.0f", (double)g_vd.cabinTemp);
   else snprintf(b, sizeof b, "--");
-  pdVal(VB_S_ARC2_CABIN, 272, 8, 18, 18, b, TFT_WHITE, C_BG, PF_2, TR_DATUM);
+  pdVal(VB_S_ARC2_CABIN, 272, 8, 18, 18, b, g_vd.cabinValid ? TFT_WHITE : C_DIM, C_BG, PF_2, TR_DATUM);  // fix22 无数据灰
   // --- 转速弧带 (delta 更新) ---
   vbArc2RpmBar();
   vbArc2CoolBar();
@@ -1096,13 +1101,13 @@ static void vbArc2Dynamic() {
   // --- RPM 数字框 (琥珀色数字, 原图框内; fix19 PF_2 放大 PF_4,
   // 值框 y131..157 在框 118..160 内) ---
   vbPidStr(P_RPM, "%.0f", b, sizeof b);
-  pdVal(VB_S_ARC2_RPM, 191, 131, 56, 26, b, VB_AMBER, C_BG, PF_4, MC_DATUM);  // PF_FS18 四位溢出框, PF_4 放大一档且合框
+  pdVal(VB_S_ARC2_RPM, 191, 131, 56, 26, b, b[0]=='-' ? C_DIM : VB_AMBER, C_BG, PF_4, MC_DATUM);  // fix22 无数据灰  // PF_FS18 四位溢出框, PF_4 放大一档且合框
   // --- 左下水温: 值 (渐变条为静态, 不随水温变) ---
   vbPidStr(P_COOLANT, "%.0f", b, sizeof b);
-  pdVal(VB_S_ARC2_COOL, 84, 184, 20, 18, b, TFT_WHITE, C_BG, PF_2, TL_DATUM);
+  pdVal(VB_S_ARC2_COOL, 84, 184, 20, 18, b, b[0]=='-' ? C_DIM : TFT_WHITE, C_BG, PF_2, TL_DATUM);  // fix22
   // --- 右下油门踏板 (自检无演示源, 与 Arc 页一致显示 "--"; 橙色, 含 "%") ---
   vbPidStr(P_PEDAL, "%.0f%%", b, sizeof b);
-  pdVal(VB_S_ARC2_PEDAL, 250, 186, 32, 18, b, VB_AMBER, C_BG, PF_2, MC_DATUM);
+  pdVal(VB_S_ARC2_PEDAL, 250, 186, 32, 18, b, b[0]=='-' ? C_DIM : VB_AMBER, C_BG, PF_2, MC_DATUM);  // fix22 无数据灰
   // --- 中间档位 (fix14: 0x41F 解码 P/R/N/D/L, 颜色与 Arc 原页一致
   // P红/R橙/N绿/D蓝/L白; 2 秒内未听到 0x41F 或 gear<0 显 "--" 灰, 不空白。
   // 走 pdVal 槽: 缓存含文本+颜色, 整页重建 force 时 drawPage 已 pdValReset,

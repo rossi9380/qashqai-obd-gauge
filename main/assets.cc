@@ -88,6 +88,15 @@ bool Assets::GetAssetData(const std::string& name, void*& ptr, size_t& size) {
 }
 
 bool Assets::LoadSrmodelsFromIndex(Assets* assets, cJSON* root) {
+    // fix22 (Abort A): models are loaded once, early (before StartNetwork,
+    // so the wake-word engine can be prebuilt). A later Apply() during
+    // activation must not deinit/reload them: the audio engine holds the
+    // models_list_ pointer, and SetModelsList() refuses replacement after
+    // engine init, so reloading would leave the engine with a dangling
+    // pointer. Newly downloaded assets' models take effect next boot.
+    if (assets->models_list_ != nullptr) {
+        return true;
+    }
     void* ptr = nullptr;
     size_t size = 0;
     bool need_delete_root = false;

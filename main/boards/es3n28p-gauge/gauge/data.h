@@ -133,6 +133,16 @@ struct VehicleData {
   uint16_t gpsYear = 0;
   bool  gpsTimeValid = false;
   uint32_t gpsLastMs = 0;
+  // fix21b 统一时钟 (GPS/网络互为兜底, 见 clocksrc.h): 显示层读 clk*,
+  // GPS 页/诊断页仍读 gps* 原始值。clkValid=false (从未校准) 显 --,
+  // clkCalibrated=false 表示源已断、时钟自由运行 (时间仍走, 不冻结)。
+  bool  clkValid = false;
+  bool  clkCalibrated = false;
+  uint8_t clkSource = 0;  // 0 无 1 GPS 2 网络
+  uint8_t clkHour = 0, clkMin = 0, clkSec = 0;  // 北京时间
+  uint8_t clkDay = 0, clkMon = 0;
+  uint16_t clkYear = 0;
+  uint32_t clkEpoch = 0;  // UTC epoch 秒
   // V-B: RMC 对地航向 (度, 真北, 0-359)。只在移动时可信: 静止时模块输出
   // 空字段或旧值, gpsCourseValid=false 时罗盘不画箭头, 不得伪造方向。
   float gpsCourse = 0;

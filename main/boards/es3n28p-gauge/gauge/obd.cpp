@@ -192,6 +192,18 @@ static void twaiStop() {
   twai_driver_uninstall();
 }
 
+// fix23 深度休眠睡前: 停 TWAI 驱动, CAN TX (IO14) 拉高保持隐性,
+// 否则睡后 TX 浮空/低电平会钳住总线显性、整车模块醒不来且本板
+// 被 CAN RX 低电平立即唤醒。RX (IO21) 留输入作 ext1 唤醒源。
+void obdPrepareDeepSleep() {
+  if (s_twaiUp) {
+    twaiStop();
+    s_twaiUp = false;
+  }
+  pinMode(CAN_TX_PIN, OUTPUT);
+  digitalWrite(CAN_TX_PIN, HIGH);
+}
+
 // P1-1/P2-8: 复位支持探测分段状态 (换波特率/回正常模式时三段全部重探)
 static void resetSupportProbe() {
   memset(s_support, 0, sizeof(s_support));

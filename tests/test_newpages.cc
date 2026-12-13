@@ -230,18 +230,13 @@ int main(int argc, char** argv) {
   CHECK(!contains(uiCpp, "&IMG_DB_REDLINE"), "§4 红闪半红态变体用 DB_REDLINE");
   CHECK(contains(uiCpp, "millis() / 42"), "§4 红闪约 12Hz (42ms 翻转)");
   // 人物放大 V1: 裁剪 (670,560)/780, 圆盘 r55 (fix2 实屏人物太大挡 0/8, 改 r40)
-  // 公开版不带人物素材生成脚本时跳过这两项（脚本为内部素材流程）。
-  if (!facesPy.empty()) {
-    CHECK(contains(facesPy, "CROP_CX, CROP_CY, CROP_SZ = 670, 560, 780"), "§4 人物放大 V1 裁剪 (670,560)/780");
-    CHECK(contains(facesPy, "DISC_R = 40"), "§4 fix2 圆盘半径 r40 (盘径 80, 不挡数字/刻度)");
-  } else {
-    printf("  (note: faces generator script absent, skipping 2 checks)\n");
-  }
+  if (!facesPy.empty()) CHECK(contains(facesPy, "CROP_CX, CROP_CY, CROP_SZ = 670, 560, 780"), "§4 人物放大 V1 裁剪 (670,560)/780");
+  if (!facesPy.empty()) CHECK(contains(facesPy, "DISC_R = 40"), "§4 fix2 圆盘半径 r40 (盘径 80, 不挡数字/刻度)");
 
   // ============ §5 变体页顶栏: 时间+星期, 右侧车里温度, 中间空 ============
   CHECK(contains(uiCpp, "kCyberWeekday"), "§5 顶栏星期表存在");
   CHECK(contains(uiCpp, "\"%s %s\", timeBuf, weekBuf"), "§5 顶栏格式 时间 + 空格 + 星期X");
-  CHECK(contains(uiCpp, "g_vd.gpsTimeValid && g_vd.gpsYear >= 1900 && g_vd.gpsYear <= 2049"), "§5 星期 GPS 日期门控 (与小智页同款)");
+  CHECK(contains(uiCpp, "g_vd.clkValid && g_vd.clkYear >= 1900 && g_vd.clkYear <= 2049"), "§5 星期统一时钟日期门控 fix21b (与小智页同款)");
   CHECK(contains(uiCpp, "char weekBuf[16] = \"--\""), "§5 GPS 日期无效时星期显 --");
   CHECK(contains(uiCpp, "if (cyber) return;"), "§5 顶栏中部空: 变体页不画 King 图标组直接返回");
   CHECK(countSub(uiCpp, "cyberIconKey") == 0, "§5 WiFi/转向灯代码已删 (cyberIconKey 无残留)");

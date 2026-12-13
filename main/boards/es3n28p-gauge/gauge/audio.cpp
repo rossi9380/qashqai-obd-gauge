@@ -4,6 +4,7 @@
 // ============================================================
 #include "audio.h"
 #include "data.h"
+#include <cstring>  // fix21: 安全横幅文案拷贝
 
 #include <Arduino.h>
 
@@ -30,10 +31,12 @@
 
 static bool s_audioOk = false;
 
-// 报警种类（单状态机互斥：同一时刻只响一种）。
-enum AlarmKind : uint8_t { ALARM_NONE, ALARM_WARM, ALARM_RPM, ALARM_SAFETY };
+// 报警种类（单状态机互斥：同一时刻只响一种）。fix21: 种类枚举移至
+// audio.h (AudioAlarmKind) 供 ui.cpp 横幅同触发同优先级读取, 不另造一份。
 enum AudioPhase : uint8_t { P_IDLE, P_TONE, P_GAP, P_PAUSE };
-static AlarmKind s_kind = ALARM_NONE;
+static AudioAlarmKind s_kind = AUDIO_ALARM_NONE;
+static AudioAlarmKind s_bannerKind = AUDIO_ALARM_NONE;  // fix21: 发布给横幅的当前种类
+static char s_safetyBanner[48] = "";  // fix21: 安全横幅文案 (带真实数值)
 static AudioPhase s_phase = P_IDLE;
 static uint32_t s_phaseStart = 0;
 static uint8_t s_beepCnt = 0;
@@ -72,10 +75,16 @@ void audioPageBeep() {
 // 在 kind 0（水温）/1（电压）时调一次，置位一次请求；状态机播完 2 声组即清零，
 // 一次事件只响一组（5 分钟冷却是桥侧的事，这里不重复计时）。与暖车/转速报警
 // 同一个单状态机互斥，不另起音频通道、不抢占小智语音。
-void audioSafetyBeep() {
+void audioSafetyBeep(const char* bannerTxt) {
   if (!s_audioOk) return;
+  // fix21: 横幅文案随请求一起存 (桥侧带真实数值), 横幅与 2 声同触发。
+  strncpy(s_safetyBanner, bannerTxt ? bannerTxt : "", sizeof s_safetyBanner - 1);
+  s_safetyBanner[sizeof s_safetyBanner - 1] = 0;
   s_safetyReq = true;
 }
+
+AudioAlarmKind audioAlarmKind() { return s_bannerKind; }
+const char* audioSafetyBannerTxt() { return s_safetyBanner; }
 
 void audioBeepTask() {
   uint32_t now = millis();
@@ -100,15 +109,18 @@ void audioBeepTask() {
   // 转速回落后若仍在暖车窗口内，自动切回暖车报警 3 声组。
   // 安全请求是一次性的：组播完即清零，不循环；若播一半被转速抢占，请求保留，
   // 转速回落后继续把这一组播完。
-  AlarmKind kind = ALARM_NONE;
-  if (s_rpmAlarmOn) kind = ALARM_RPM;
-  else if (s_safetyReq) kind = ALARM_SAFETY;
-  else if (warmCond) kind = ALARM_WARM;
-  if (kind == ALARM_NONE) {
+  AudioAlarmKind kind = AUDIO_ALARM_NONE;
+  if (s_rpmAlarmOn) kind = AUDIO_ALARM_RPM;
+  else if (s_safetyReq) kind = AUDIO_ALARM_SAFETY;
+  else if (warmCond) kind = AUDIO_ALARM_WARM;
+  // fix21: 横幅种类与滴滴同触发同优先级 (含安全请求被转速抢占时横幅先
+  // 显示转速, 安全组真正播出时再切安全文案); 音频不可用则不响也不显。
+  s_bannerKind = s_audioOk ? kind : AUDIO_ALARM_NONE;
+  if (kind == AUDIO_ALARM_NONE) {
     // 条件不满足: 回到空闲, 下次满足时从第 1 声起音。
     s_phase = P_IDLE;
     s_beepCnt = 0;
-    s_kind = ALARM_NONE;
+    s_kind = AUDIO_ALARM_NONE;
     return;
   }
   if (!s_audioOk) return;
@@ -118,8 +130,8 @@ void audioBeepTask() {
     s_phase = P_IDLE;
     s_beepCnt = 0;
   }
-  uint8_t groupBeeps = (s_kind == ALARM_RPM) ? RPM_BEEPS_PER_GROUP
-                       : (s_kind == ALARM_SAFETY) ? SAFETY_BEEPS_PER_GROUP
+  uint8_t groupBeeps = (s_kind == AUDIO_ALARM_RPM) ? RPM_BEEPS_PER_GROUP
+                       : (s_kind == AUDIO_ALARM_SAFETY) ? SAFETY_BEEPS_PER_GROUP
                                                   : WARM_BEEPS_PER_GROUP;
   switch (s_phase) {
     case P_IDLE:
@@ -143,7 +155,7 @@ void audioBeepTask() {
         } else {
           // 一组播完：安全报警是一次请求，播完即清零，不循环；
           // 暖车/转速是持续条件，PAUSE 后回空闲、条件仍满足则再响一组。
-          if (s_kind == ALARM_SAFETY) s_safetyReq = false;
+          if (s_kind == AUDIO_ALARM_SAFETY) s_safetyReq = false;
           s_phase = P_PAUSE;
         }
         s_phaseStart = now;

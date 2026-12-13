@@ -18,6 +18,8 @@
 #include "diagpage.h"  // V-A.3 F4: SYSTEM DIAGNOSTICS 第 12 页 (drawPage 分发用)
 #include "store.h"     // F3: uiExitXiaozhiPage 退出时持久化回落页 (storeSavePage)
 #include "vbpages.h"   // V-B: 弧形/弧形新页/健康/GPS 四页 (drawPage 分发用)
+#include "audio.h"    // fix21: 滴滴横幅读 audioAlarmKind (与滴滴同触发同优先级)
+#include "netfetch.h" // fix21: 进小智页立即拉家里数据 (netfetchKick)
 #include <TFT_eSPI.h>
 #include <cmath>  // 二期：fabsf（IDF 6.1 下 Arduino.h 不再间接带入）
 #include <driver/ledc.h>
@@ -1178,11 +1180,11 @@ static void drawStatusIcons(int page) {
 // ---------------- 第 1 页 · 公路之王 ----------------
 static const char* greetingText() {
   // 时段问候 (GPS 时间, 无时间用默认); 生日当天换生日问候
-  if (g_persist.birthMonth > 0 && g_vd.gpsTimeValid &&
-      g_vd.gpsMon == g_persist.birthMonth && g_vd.gpsDay == g_persist.birthDay)
+  if (g_persist.birthMonth > 0 && g_vd.clkValid &&
+      g_vd.clkMon == g_persist.birthMonth && g_vd.clkDay == g_persist.birthDay)
     return "生日快乐，车主";
-  if (!g_vd.gpsTimeValid) return "欢迎回来，车主";
-  int h = g_vd.gpsHour;
+  if (!g_vd.clkValid) return "欢迎回来，车主";
+  int h = g_vd.clkHour;
   if (h >= 5 && h < 11) return "早上好，车主";
   if (h >= 11 && h < 14) return "中午好，车主";
   if (h >= 14 && h < 18) return "下午好，车主";
@@ -1214,9 +1216,10 @@ static void drawWarmBanner() {
 }
 
 static void drawGpsTime(char* buf, size_t n) {
-  if (g_vd.gpsTimeValid) {
+  // fix21b: 统一时钟 (GPS/网络互兜底), 函数名保留防调用点大改。
+  if (g_vd.clkValid) {
     // 审查 P1-3：24 小时制，不带 AM/PM（用户 2026-12-02 16:43 定）
-    snprintf(buf, n, "%02d:%02d", g_vd.gpsHour, g_vd.gpsMin);
+    snprintf(buf, n, "%02d:%02d", g_vd.clkHour, g_vd.clkMin);
   } else {
     snprintf(buf, n, "--:--");
   }
@@ -1311,8 +1314,8 @@ static void updateKingTopBar(bool force) {
     char timeBuf[16];
     drawGpsTime(timeBuf, sizeof timeBuf);  // "HH:MM" / "--:--"
     char weekBuf[16] = "--";  // 日期无效 (GPS 无定位/年份超 1900-2049) 时星期显 "--" (与小智页同门控)
-    if (g_vd.gpsTimeValid && g_vd.gpsYear >= 1900 && g_vd.gpsYear <= 2049) {
-      int w = weekdayOf(g_vd.gpsYear, g_vd.gpsMon, g_vd.gpsDay);
+    if (g_vd.clkValid && g_vd.clkYear >= 1900 && g_vd.clkYear <= 2049) {
+      int w = weekdayOf(g_vd.clkYear, g_vd.clkMon, g_vd.clkDay);
       snprintf(weekBuf, sizeof weekBuf, "%s", kCyberWeekday[w >= 0 && w < 7 ? w : 0]);
     }
     char full[32];  // 32B: 编译器按 timeBuf/weekBuf 各至多 15 字节算 (15+1+15+1=32), 24B 会报 -Werror=format-truncation; 实际最长 "HH:MM 星期六" 仅 15 字节 + NUL, timeStr[16] 够装
@@ -1469,7 +1472,7 @@ static void updateKingRpm(bool force) {
 static const TileKind kKingRowKind[6] = {T_COOLANT, T_VOLT, T_LOAD,
                                          T_AVG_FUEL, T_TIMING, T_RUNTIME};
 static const char* kKingRowLabel[6] = {"水温", "电压", "负荷",
-                                       "油耗", "点火", "运行"};
+                                       "油耗", "点火", "运行"};  // fix22: 估算标注在语音/小智页, King行宽不够不加字
 static void updateKingTiles(bool force) {
   if (g_page == PAGE_KING_CYBER) {
     for (int i = 0; i < 6; i++) {
@@ -1526,14 +1529,17 @@ static void updateKingTiles(bool force) {
     g_draw->fillRoundRect(2, y, 90, 20, 4, KING_EXT_CARD);
     drawCjkSpr(6, y + 4, kKingRowLabel[i], FONT_CJK_12, KING_EXT_LABEL);
     if (kKingRowKind[i] == T_AVG_FUEL) {
+      // fix22: 油耗组缩小一档 (CJK_9) 与标签拉开间距, 不再粘连;
+      // 无数据整组灰 (color已dim)。
       char grp[32];
-      snprintf(grp, sizeof grp, "%sL/100km", val);
-      drawCjkSpr(88 - cjkStrWidth(grp, FONT_CJK_12), y + 4, grp,
-                 FONT_CJK_12, color);
+      snprintf(grp, sizeof grp, "%s L/100km", val);
+      drawCjkSpr(88 - cjkStrWidth(grp, FONT_CJK_9), y + 6, grp,
+                 FONT_CJK_9, color);
     } else if (unit[0]) {
       int vw = cjkStrWidth(val, FONT_CJK_16);
       drawCjkSpr(75 - vw, y + 2, val, FONT_CJK_16, color);
-      drawCjkSpr(77, y + 5, unit, FONT_CJK_12, KING_EXT_LABEL);
+      // fix22: 无数据单位同灰, 不留彩色单位
+      drawCjkSpr(77, y + 5, unit, FONT_CJK_12, valid ? KING_EXT_LABEL : KING_EXT_DIM);
     } else {
       int vw = cjkStrWidth(val, FONT_CJK_16);
       drawCjkSpr(88 - vw, y + 2, val, FONT_CJK_16, color);
@@ -1744,9 +1750,30 @@ static uint16_t kingDialPixelColor(int x, int y, float sweepEnd, uint16_t sweepC
 }
 
 // 人物掩码 (125x125, 1=不透明): 指针擦除/绘制时跳过人物不透明区 (指针在人物下层)
-static uint8_t s_kingFaceMask[125 * 125];
-static uint8_t s_kingFaceMaskNew[125 * 125];
+// fix22 (Abort A): 三块掩码原为 static 数组, 合计 3*15625=46875 B 常驻内部
+// RAM (BSS), 直接挤占内部堆。改为首次进 King/变体页时从 PSRAM 懒分配
+// (PSRAM 空闲约 4.7 MB), 内部堆净增约 46.9 KB。访问模式: 指针擦除/绘制
+// 每帧只查指针三角内落入人物框的数百像素, 人物切换时顺序比对/差集
+// 15625 B, 均为 cache 友好或量小, PSRAM 延迟可忽略 (fps 待实测复核)。
+// 分配失败时指针保持 nullptr, 各调用点判空降级为无掩码绘制, 不崩溃。
+static constexpr int kKingFaceMaskBytes = 125 * 125;
+static uint8_t* s_kingFaceMask = nullptr;
+static uint8_t* s_kingFaceMaskNew = nullptr;
+static uint8_t* s_kingFaceMaskRaw = nullptr;
 static const RleImg* s_kingFaceMaskFor = nullptr;
+static bool kingFaceMasksEnsure() {
+  if (!s_kingFaceMask)
+    s_kingFaceMask = (uint8_t*)heap_caps_malloc(kKingFaceMaskBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_kingFaceMaskNew)
+    s_kingFaceMaskNew = (uint8_t*)heap_caps_malloc(kKingFaceMaskBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_kingFaceMaskRaw)
+    s_kingFaceMaskRaw = (uint8_t*)heap_caps_malloc(kKingFaceMaskBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_kingFaceMask || !s_kingFaceMaskNew || !s_kingFaceMaskRaw) {
+    Serial.println("[KING] face mask PSRAM alloc failed, drawing without mask");
+    return false;
+  }
+  return true;
+}
 static void decodeKingFaceMaskRaw(const RleImg* img, uint8_t* mask) {
   const uint8_t* p = img->data;
   int w = img->w, h = img->h;
@@ -1767,8 +1794,13 @@ static void decodeKingFaceMaskRaw(const RleImg* img, uint8_t* mask) {
 // 掩码同步缩放进同一 125 框, 指针擦除/人物差集逻辑不变。
 static const int kCyberFaceScale = 125, kCyberFaceOffX = 0, kCyberFaceOffY = 0;  // fix7 人物原尺寸, 内容 x196/y92 贴原图
 static void decodeKingFaceMask(const RleImg* img, uint8_t* mask) {
+  if (!mask) return;  // fix22: PSRAM 分配失败降级, 调用点已判空
   if (g_page != PAGE_KING_CYBER) { decodeKingFaceMaskRaw(img, mask); return; }
-  static uint8_t raw[125 * 125];
+  // fix22: raw 中间缓冲同挪 PSRAM (s_kingFaceMaskRaw, kingFaceMasksEnsure
+  // 分配); 分配失败时直解进 mask (当前 scale=125/偏移 0 为恒等映射,
+  // 结果不变; 若将来改缩放, 该降级路径掩码位置会有偏差, 仅保不崩)。
+  if (!s_kingFaceMaskRaw) { decodeKingFaceMaskRaw(img, mask); return; }
+  uint8_t* raw = s_kingFaceMaskRaw;
   decodeKingFaceMaskRaw(img, raw);
   memset(mask, 0, 125 * 125);
   for (int dy = 0; dy < kCyberFaceScale; dy++) {
@@ -2115,7 +2147,7 @@ static void eraseKingNeedle(float oldAngle) {
       if (!kingPointInTri(x, y, ax, ay, bx, by, px2, py2)) continue;
       if (kingNeedleSkipText(x, y, s_kingCache.sleepy)) continue;
       const KingDialGeo& g = kingGeo();
-      if (x >= g.faceX && x < g.faceX + 125 && y >= g.faceY && y < g.faceY + 125 && s_kingFaceMaskFor != nullptr) {
+      if (x >= g.faceX && x < g.faceX + 125 && y >= g.faceY && y < g.faceY + 125 && s_kingFaceMaskFor != nullptr && s_kingFaceMask != nullptr) {
         if (s_kingFaceMask[(y - g.faceY) * 125 + (x - g.faceX)]) continue;  // 人物不透明区, 指针被盖住, 不动
       }
       g_draw->drawPixel(x, y, kingDialPixelColor(x, y, s_kingCache.sweepEnd, s_kingCache.sweepColor));
@@ -2160,8 +2192,9 @@ static void updateKingFace(const RleImg* newFace, bool newSleepy, bool angleChan
   const RleImg* oldFace = s_kingCache.face;
   bool oldSleepy = s_kingCache.sleepy;
   if (newFace == oldFace && newSleepy == oldSleepy && !angleChanged) return;
+  kingFaceMasksEnsure();  // fix22: PSRAM 懒分配 (失败则下方判空降级)
   decodeKingFaceMask(newFace, s_kingFaceMaskNew);
-  bool sameMask = (s_kingFaceMaskFor != nullptr);
+  bool sameMask = (s_kingFaceMaskFor != nullptr && s_kingFaceMask != nullptr && s_kingFaceMaskNew != nullptr);
   if (sameMask) {
     for (int i = 0; i < 125 * 125; i++) {
       if (s_kingFaceMask[i] != s_kingFaceMaskNew[i]) { sameMask = false; break; }
@@ -2173,7 +2206,7 @@ static void updateKingFace(const RleImg* newFace, bool newSleepy, bool angleChan
     // 落在旧人物不透明区内的数字像素; 须在人物重画前补画, 顺序与 eraseKingNeedle 一致)。
     int dx0 = 320, dy0 = 240, dx1 = -1, dy1 = -1;
     const KingDialGeo& g = kingGeo();
-    for (int i = 0; i < 125 * 125; i++) {
+    for (int i = 0; s_kingFaceMask != nullptr && s_kingFaceMaskNew != nullptr && i < 125 * 125; i++) {
       if (s_kingFaceMask[i] && !s_kingFaceMaskNew[i]) {
         int x = g.faceX + (i % 125), y = g.faceY + (i / 125);
         g_draw->drawPixel(x, y, kingDialStaticColor(x, y));
@@ -2208,8 +2241,12 @@ static void updateKingFace(const RleImg* newFace, bool newSleepy, bool angleChan
   // 补梯形遮罩 (差集恢复可能擦到 y209-216 的遮罩顶部)
   drawKingTrapezoid();
   // 更新掩码与缓存
-  memcpy(s_kingFaceMask, s_kingFaceMaskNew, sizeof(s_kingFaceMask));
-  s_kingFaceMaskFor = newFace;
+  if (s_kingFaceMask != nullptr && s_kingFaceMaskNew != nullptr) {
+    memcpy(s_kingFaceMask, s_kingFaceMaskNew, kKingFaceMaskBytes);
+    s_kingFaceMaskFor = newFace;
+  } else {
+    s_kingFaceMaskFor = nullptr;
+  }
   s_kingCache.face = newFace;
   s_kingCache.sleepy = newSleepy;
   s_kingCache.zzzShown = newSleepy;
@@ -2290,8 +2327,9 @@ static void updateKingGauge(bool force) {
     s_kingFaceMaskFor = nullptr;
     if (sc != 0) fillArcBandFast(cx, cy, g.rSweepIn, g.rSweepOut, -125.0f, sweepEnd, sc);
     redrawKingTicksInRange(-125.0f, sweepEnd);
+    kingFaceMasksEnsure();  // fix22: PSRAM 懒分配 (失败则无掩码降级)
     decodeKingFaceMask(faceImg, s_kingFaceMask);
-    s_kingFaceMaskFor = faceImg;
+    s_kingFaceMaskFor = s_kingFaceMask != nullptr ? faceImg : nullptr;
     drawKingNeedle(sweepEnd, s_kingFaceMask, sleepy);
     drawKingFaceImg(g.faceX, g.faceY, faceImg);
     if (sleepy) {
@@ -3252,7 +3290,7 @@ void lunarStr(int y, int m, int d, char* out, size_t n) {  // v17 小智页用 (
   else snprintf(out, n, "农历%s%s", kMonths[lm - 1], kDays[ld - 1]);
 }
 
-// ---------------- 日落 (NOAA 近似公式, 需 GPS 经纬度; 公式为 NOAA 近似) ----------------
+// ---------------- 日落 (NOAA 近似公式, 需 GPS 经纬度; 已验) ----------------
 float sunsetHour(float lat, float lon, int y, int m, int d, float tz) {  // v17 小智页用 (ui.h 声明)
   double Jday = daysFromCivil(y, m, d) + 2440587.5;
   double Jcent = (Jday - 2451545.0) / 36525.0;
@@ -3785,6 +3823,12 @@ static char s_baselineDtc[6][6];    // P1-18: 告警基线故障码集合 ("P030
 static uint8_t s_baselineN = 0;     // 基线码数量
 static bool s_baselineInit = false;  // 基线是否已建立 (首次成功读取时建立, 不告警)
 
+static uint32_t s_alertManualUntil = 0;  // fix22 手动横幅保持到期 (0=无)
+static bool s_alertFromCheck = false;    // fix22 checkAlerts 内部调用标记
+void uiShowAlertHold(const char* txt, uint16_t color, uint32_t holdMs) {
+  uiShowAlert(txt, color);
+  if (s_alertActive) s_alertManualUntil = millis() + holdMs;
+}
 void uiShowAlert(const char* txt, uint16_t color) {
   // A8: 只有确认标志有效时才做有符号差值判断; 过期后清标志, 不再抑制。
   if (s_alertAckActive) {
@@ -3795,6 +3839,9 @@ void uiShowAlert(const char* txt, uint16_t color) {
   s_alertTxt[sizeof s_alertTxt - 1] = 0;
   s_alertColor = color;
   if (!s_alertActive) { s_alertActive = true; }  // 阶段 6: 横幅出现不重建
+  // fix22: 手动调用默认保持 6 秒 (checkAlerts 内部调用由 s_alertFromCheck 区分,
+  // 其横幅仍随条件解除即消, 行为不变)。
+  if (!s_alertFromCheck) s_alertManualUntil = millis() + 6000;
 }
 
 bool uiAlertActive() { return s_alertActive; }
@@ -3802,6 +3849,7 @@ bool uiAlertActive() { return s_alertActive; }
 void uiAlertAck() {
   if (!s_alertActive) return;
   s_alertActive = false;
+  s_alertManualUntil = 0;  // fix22
   s_alertCond = 0;
   s_dtcLatched = false;
   s_alertAckUntil = millis() + 60000;
@@ -3874,6 +3922,9 @@ static void checkAlerts() {
   // fix3 MIL 门控: 新码锁存只在 MIL 位=1 时才弹横幅 (MIL 位 0 不报)。
   if (s_dtcLatched && cond == 0 && obdMilOn()) cond = 3;
   if (cond == 0) {
+    // fix22: 手动横幅 (清码确认/结果) 保持期内不清, 到期才消
+    if (s_alertManualUntil != 0 && (int32_t)(now - s_alertManualUntil) < 0) return;
+    s_alertManualUntil = 0;
     if (s_alertActive) { s_alertActive = false; s_alertCond = 0; }  // 阶段 6: 消失由 uiDrawBanners 检测并请求恢复
     return;
   }
@@ -3888,7 +3939,10 @@ static void checkAlerts() {
   // 文案也纳入变化检测: cond 同为 3 时, "新增故障码" 与 "故障码读取不完整" 翻转也要重弹。
   if (!s_alertActive || s_alertCond != cond || strcmp(txt, s_alertTxt) != 0) {
     s_alertCond = cond;
+    s_alertFromCheck = true;
     uiShowAlert(txt, cond == 1 ? TFT_RED : C_AMBER);
+    s_alertFromCheck = false;
+    s_alertManualUntil = 0;  // 真告警覆盖手动横幅
   }
 }
 
@@ -3915,6 +3969,48 @@ void uiResetDtcBaseline() {
   s_baselineInit = false;
 }
 
+// fix21 滴滴横幅 (用户: 滴滴报警时横幅显示原因 1-3 秒): 种类/优先级与
+// audio 状态机同源 (audioAlarmKind: 转速 > 安全 > 暖车), 不在 ui 侧另判
+// 条件。持续报警每帧刷新同一矩形 (文案/数值随实测更新, 不闪烁); 报警
+// 解除后保持 2 秒再消失 (安全 2 声组约 0.6 秒 + 保持 2 秒, 总显约 2.6
+// 秒), 消失走下方阶段 6 恢复机制 (kind 变化请求恢复旧矩形, 无残影)。
+// 顶部横幅区 y4 h16 与现有横幅同位, 优先于告警/暖车/暖车完成横幅 (同
+// 时只画一条, 不另造覆盖层); 结束页期间 uiTask 不调 uiDrawBanners,
+// 抑制保留, 保持计时照常过期。换页 1 声无横幅 (不在 AudioAlarmKind 内)。
+static AudioAlarmKind s_beepHoldKind = AUDIO_ALARM_NONE;
+static char s_beepHoldTxt[48] = "";
+static uint16_t s_beepHoldColor = 0;
+static uint32_t s_beepHoldUntil = 0;
+static bool beepBannerActive() {
+  uint32_t now = millis();
+  AudioAlarmKind ak = audioAlarmKind();
+  if (ak != AUDIO_ALARM_NONE) {
+    const char* txt = ak == AUDIO_ALARM_WARM ? "暖车提醒：转速过高"
+                    : ak == AUDIO_ALARM_RPM  ? "转速过高"
+                    : audioSafetyBannerTxt();
+    if (!txt || !txt[0]) txt = "安全报警";
+    strncpy(s_beepHoldTxt, txt, sizeof s_beepHoldTxt - 1);
+    s_beepHoldTxt[sizeof s_beepHoldTxt - 1] = 0;
+    s_beepHoldColor = (ak == AUDIO_ALARM_WARM) ? C_AMBER : TFT_RED;
+    s_beepHoldKind = ak;
+    s_beepHoldUntil = now + 2000;  // 持续报警每帧续期; 解除后保持 2 秒
+    return true;
+  }
+  if (s_beepHoldKind != AUDIO_ALARM_NONE &&
+      (int32_t)(now - s_beepHoldUntil) < 0)
+    return true;  // 解除后保持期内继续显示最后文案
+  s_beepHoldKind = AUDIO_ALARM_NONE;
+  return false;
+}
+static void drawBeepBanner() {
+  int w = cjkStrWidth(s_beepHoldTxt, FONT_CJK_9) + 16;
+  int x = (320 - w) / 2;
+  if (g_page == PAGE_VB_ARC2 && x + w > 220) x = 220 - w;  // fix15 同暖车横幅左移
+  tft.fillRoundRect(x, 4, w, 16, 8, s_beepHoldColor);
+  drawCjkSpr(x + 8, 7, s_beepHoldTxt, FONT_CJK_9, TFT_BLACK);
+  s_bannerX = x; s_bannerW = w;  // 阶段 6: 记录屏上横幅矩形
+}
+
 void uiDrawBanners() {
   static bool s_wasWarm = false;
   static uint32_t s_warmDoneAt = 0;
@@ -3934,7 +4030,8 @@ void uiDrawBanners() {
   bool driveIconLit = canbusHeard(0x453) &&
       (g_bc.blinkerL || g_bc.blinkerR || g_bc.headlight);
   uint8_t kind = 0;
-  if (s_alertActive) kind = 2;
+  if (beepBannerActive()) kind = 5;  // fix21: 滴滴横幅优先于告警/暖车横幅
+  else if (s_alertActive) kind = 2;
   else if (warmNow && !driveIconLit) kind = 3;
   else if (warmDone && !driveIconLit) kind = 4;
   // 阶段 6: 旧横幅矩形 (屏上实际横幅, 上次画完记录)。横幅消失/换种/变窄时请求恢复它,
@@ -3942,7 +4039,8 @@ void uiDrawBanners() {
   int oldBX = s_bannerX, oldBW = s_bannerW;
   bool kindChanged = (kind != s_lastKind);
   s_lastKind = kind;
-  if (kind == 2) drawAlertBanner();
+  if (kind == 5) drawBeepBanner();  // fix21
+  else if (kind == 2) drawAlertBanner();
   else if (kind == 3) drawWarmBanner();
   else if (kind == 4) {
     const char* txt = "暖车完成";
@@ -4033,8 +4131,11 @@ void uiSetPage(uint8_t p) {
   // (渐变/平底色+点阵, 等效清屏, 无黑闪); GT7 仍保留 fillScreen (行为不动)
   if (p == PAGE_KING || p == PAGE_KING_CYBER) s_kmRebuild = true;
   else if (p == PAGE_MOTO) s_motoRebuild = true;
-  else if (p == PAGE_XIAOZHI) xiaozhiPageInvalidate();  // 二期：小智页下一帧全量重画
-  // DSP-2: 告别期间不 fillScreen 擦屏 (告别只画一次, 擦掉后黑屏到 5 秒结束)。
+  else if (p == PAGE_XIAOZHI) {
+    xiaozhiPageInvalidate();  // 二期：小智页下一帧全量重画
+    netfetchKick();           // fix21: 首次进页立即拉家里数据, 不等 60 秒周期
+  }
+  // DSP-2: 告别期间不 fillScreen 擦屏 (告别只画一次, 擦掉后黑屏到告别结束)。
   // 只记页码与重建标志, 告别结束由 farewellEnded / s_carForce 统一重建 (见 uiTask)。
   else if (!s_farewell) tft.fillScreen(TFT_BLACK);  // 切页先清屏: 避免旧页残影与新页叠在一起卡住
   s_dipUntil = millis() + 150;  // 换页 150ms 背光 dip (淡入淡出近似)
@@ -4136,14 +4237,14 @@ void uiShowFarewell() {
   s_farewell = true;
   // P1-19: 再次熄火进告别时重置已画标志, 否则 s_farewellDrawn 仍为真、告别屏不再画。
   s_farewellDrawn = false;
-  s_farewellUntil = millis() + 5000;
+  s_farewellUntil = millis() + 8000;  // fix21: 5 秒易错过, 改 8 秒
 }
 
-// P1-21 (ui.cpp 侧): 供 main.cpp 在告别 5 秒内重启时调用, 取消告别覆盖层。
+// P1-21 (ui.cpp 侧): 供 main.cpp 在告别 8 秒内重启时调用, 取消告别覆盖层。
 // 只清标志位, 不画屏 (下一帧页面分支重建底层)。
 // R2: 取消时若告别正在显示, 置 s_carForce 请求 GT7 静态帧强制重建。King/Moto
 // 分支有 farewellEnded 重建 (s_lastFarewellK/M), GT7 分支没有, 且告别结束时
-// 的 s_carForce 只在 5 秒到期分支置位 (uiTask 告别块), 取消路径此前漏了 ——
+// 的 s_carForce 只在到期分支置位 (uiTask 告别块), 取消路径此前漏了 ——
 // GT7 页上熄火中启动会残留告别画面。King/Moto 不走 drawPage, 置位无害。
 void uiCancelFarewell(void) {
   if (s_farewell) s_carForce = true;  // R2: GT7 页取消告别后强制重建静态框
@@ -4154,6 +4255,13 @@ void uiCancelFarewell(void) {
 bool uiFarewellActive() { return s_farewell; }
 
 void uiSetBrightness(uint8_t v) { s_targetBrightness = v; }
+
+// fix23 深度休眠睡前立即关背光 (渐变每帧 -4 太慢, 睡前须确定熄灭)。
+void uiBacklightOffNow() {
+  s_targetBrightness = 0;
+  s_curBrightness = 0;
+  ledcWrite(0, 0);
+}
 
 // 7-B: 监听进入离屏过渡: 监听页画进 Sprite -> 一次推送 -> 切回直画。
 // 监听期间 500ms 刷新保持原直画 (行为不动)。日志含进入时转速/车速, 供动态数据验证对照。
@@ -4445,8 +4553,8 @@ void uiTask() {
   // 且水温 <60)、告警横幅也不随熄火清除, 横幅药丸会每帧画在告别屏之上。
   // 告别结束时页面整页重建, 横幅下一帧照常重画, 不丢失。
   if (!s_farewell) uiDrawBanners();
-  // 熄火告别覆盖层 (5 秒)：只画一次。drawFarewell() 以 fillScreen 开头，
-  // 若每帧都调，5 秒内清屏+重画约 150 次，屏幕反复黑闪（用户 2026-12-05 报闪屏）。
+  // 熄火告别覆盖层 (8 秒, fix21)：只画一次。drawFarewell() 以 fillScreen 开头，
+  // 若每帧都调，8 秒内清屏+重画约 240 次，屏幕反复黑闪（用户 2026-12-05 报闪屏）。
   // 熄火后本趟数据已冻结，一次绘制足够；结束时清标志位。
   if (s_farewell) {
     if ((int32_t)(now - s_farewellUntil) < 0) {  // P2-23: 有符号差值

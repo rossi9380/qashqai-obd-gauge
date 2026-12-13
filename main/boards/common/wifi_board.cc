@@ -24,7 +24,7 @@
 static const char *TAG = "WifiBoard";
 
 // Connection timeout in seconds
-static constexpr int CONNECT_TIMEOUT_SEC = 60;
+static constexpr int CONNECT_TIMEOUT_SEC = 30;  // fix22: 60->30 缩短MiFi恢复盲窗
 
 WifiBoard::WifiBoard() {
     // Create connection timeout timer
@@ -174,7 +174,7 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
     }
     // 60 秒连接超时：WiFi 失败 ≠ 进配网模式（P2，GPT 网络状态机）。
     // 随身 WiFi 没开只是暂时连不上，静默退避重试、不播报、不进配网；
-    // 第 1 次 5 秒、第 2 次 10 秒、第 3 次 20 秒、之后 60 秒。
+    // 第 1 次 5 秒、第 2 次 10 秒、第 3 次 20 秒、之后 30 秒 (fix22)。
     // NVS 里保存的 SSID/密码绝不清除，随身 WiFi 回来即自动恢复。
     ESP_LOGW(TAG, "WiFi connection timeout, retrying silently (attempt %d)",
              board->wifi_retry_count_ + 1);
@@ -183,7 +183,7 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
     int backoff_sec = 5;
     if (board->wifi_retry_count_ == 2) backoff_sec = 10;
     else if (board->wifi_retry_count_ == 3) backoff_sec = 20;
-    else if (board->wifi_retry_count_ >= 4) backoff_sec = 60;
+    else if (board->wifi_retry_count_ >= 4) backoff_sec = 30;  // fix22: 退避上限60->30, 盲窗最坏约60s
     board->wifi_timer_phase_ = WifiTimerPhase::kRetryWait;
     esp_timer_start_once(board->connect_timer_, backoff_sec * 1000000ULL);
     ESP_LOGI(TAG, "WiFi retry in %d seconds", backoff_sec);

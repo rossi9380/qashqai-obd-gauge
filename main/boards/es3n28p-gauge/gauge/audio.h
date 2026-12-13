@@ -43,9 +43,22 @@
 //   视频音频后比对。
 // ============================================================
 #pragma once
+#include <cstdint>
+
+// fix21 滴滴横幅: 报警种类与滴滴同触发同优先级 (转速 > 安全 > 暖车),
+// audioBeepTask 每轮发布当前种类, ui.cpp uiDrawBanners 据此画顶部横幅
+// (暖车"暖车提醒：转速过高"/转速"转速过高"/安全带真实数值), 持续报警
+// 保持刷新, 解除后 ui 侧保持 2 秒再消失。换页 1 声不进此枚举、无横幅。
+enum AudioAlarmKind : uint8_t {
+  AUDIO_ALARM_NONE = 0, AUDIO_ALARM_WARM, AUDIO_ALARM_RPM, AUDIO_ALARM_SAFETY
+};
 
 void audioBegin();    // setup() 里调一次 (二期: 只置可用标志, 不初始化硬件)
 void audioBeepTask(); // loop() 里调 (暖车/转速/安全报警状态机)
 void audioPageBeep(); // 短按切页成功时调一次 (单声 OGG_POPUP, 不进报警状态机)
-void audioSafetyBeep(); // 安全报警本地提示音 (水温/电压 FireAlarm 调一次, 2 声一组, 一次事件只响一组)
+// 安全报警本地提示音 (水温/电压 FireAlarm 调一次, 2 声一组, 一次事件只响
+// 一组); bannerTxt 为横幅文案带真实数值 (如"水温过高 112°C"/"电压过低 11.8V")。
+void audioSafetyBeep(const char* bannerTxt);
 bool audioOk();       // 报警音效通道是否可用 (供串口诊断)
+AudioAlarmKind audioAlarmKind();        // 当前滴滴报警种类 (优先级裁决后; 无报警 NONE)
+const char* audioSafetyBannerTxt();     // 最近一次安全报警横幅文案 (无则空串)

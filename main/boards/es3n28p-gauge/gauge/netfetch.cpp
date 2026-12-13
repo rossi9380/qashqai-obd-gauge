@@ -15,6 +15,8 @@
 #include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_log.h>
+#include <esp_netif_sntp.h>  // fix21b 网络对时
+#include "clocksrc.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -27,9 +29,23 @@ static const char* TAG = "netfetch";
 // 默认位置 (GPS 无定位时用；缺省为北京，使用者按手册改成自己所在的城市)。
 static const double kDefaultLat = 39.90;
 static const double kDefaultLon = 116.40;
-// 取数间隔 30 分钟; 天气卡把 45 分钟内的数据算新鲜 (见 gauge_page_xiaozhi.cc)。
-static const uint32_t kFetchIntervalMs = 30UL * 60 * 1000;
-// 单次 GET 缓冲 (天气 JSON 约 3KB, 留足余量)。
+// fix21: 家里/天气拆间隔。旧逻辑两者同绑 30 分钟一轮且家里排在天气
+// 后面, 一轮失败家里卡空白到下一轮 (最长 30 分钟), 是"有时候不显示
+// 灯光"主因。现: 家里 60 秒一轮 (灯光会变)、失败 15 秒重试且保留上次
+// 快照不空白; 天气 30 分钟一轮、失败 5 分钟重试 (天气卡 45 分钟内算
+// 新鲜, 见 gauge_page_xiaozhi.cc)。
+static const uint32_t kHomeIntervalMs = 60UL * 1000;
+static const uint32_t kHomeRetryMs = 15UL * 1000;
+static const uint32_t kWeatherIntervalMs = 30UL * 60 * 1000;
+static const uint32_t kWeatherRetryMs = 5UL * 60 * 1000;
+// fix23: 天气从未成功时 30 秒重试 (旧逻辑首次失败等 5 分钟, 车上
+// 在线却长时间无天气); 成功过之后失败仍 5 分钟 (快照保留不空白)。
+static const uint32_t kWeatherFirstRetryMs = 30UL * 1000;
+// fix21 进小智页立即拉: kick 标志 (ui 任务置位, netfetch 任务消费)。
+static volatile bool s_kick = false;
+static volatile bool s_kickWeather = false;  // fix23
+void netfetchKick() { s_kick = true; s_kickWeather = true; }  // fix23: 进小智页 kick 时天气无数据一并拉
+// 单次 GET 缓冲 (天气 JSON 约 3KB、家里 JSON, 留足余量)。
 static const size_t kBufCap = 16384;
 
 // ---------------- HTTP GET (壁纸下载同款: esp_http_client + crt_bundle) ----------------
@@ -49,6 +65,14 @@ static int httpGet(const char* url, char* buf, size_t cap, int timeoutMs) {
   if (esp_http_client_open(client, 0) == ESP_OK) {
     if (esp_http_client_fetch_headers(client) == ESP_OK) {
       status = esp_http_client_get_status_code(client);
+      // fix21b: HTTP Date 头作网络时间样本 (SNTP UDP 被挡时兜底;
+      // hub 每 60 秒一轮, 精度秒级足够显示)。只喂统一时钟, 不编数。
+      char* dateHdr = nullptr;
+      if (esp_http_client_get_header(client, "Date", &dateHdr) == ESP_OK &&
+          dateHdr) {
+        int64_t ep = clockParseHttpDate(dateHdr);
+        if (ep > 0) clockGlobalOfferNet(ep, millis());
+      }
       if (status == 200) {
         while (got + 1 < cap) {
           int n = esp_http_client_read(client, buf + got, (int)(cap - got - 1));
@@ -307,43 +331,110 @@ static void fetchCity(double lat, double lon, char* city, size_t n) {
   heap_caps_free(buf);
 }
 
+// ---------------- 家里 (公开版默认未配置) ----------------
+// 公开版本不连任何私人服务, 家里卡显示「未配置」。想接自己的服务时,
+// 在 fetchHome 里取数填 HomeSnapshot 并返回 true (字段见
+// gauge_page_xiaozhi.h); 失败返回 false 时保留上次快照、不空白。
+// 刷新节奏: 60 秒一轮, 失败 15 秒重试, 进小智页 netfetchKick() 立即拉。
+static bool fetchHome(HomeSnapshot* out) {
+  (void)out;
+  return false;  // 未配置
+}
+
 // ---------------- 任务 ----------------
 static void netfetchTask(void* arg) {
   (void)arg;
+  uint32_t nextWeatherMs = 0;      // 0 = 立即到期 (首轮)
+  bool weatherEverOk = false;      // fix23: 天气是否成功过 (重试间隔/kick 门控)
+  uint32_t lastHomeAttemptMs = 0;   // fix21: kick 限流 (10 秒内刚拉过忽略)
   for (;;) {
     // 等在线 (小智已连服务器才有网; 离线时不取、不重试刷屏)。
+    // fix21: 离线期间不碰快照, 家里卡保留上次值; kick 请求保留,
+    // 联网恢复后第一轮立即拉。
     while (!GaugeBridge::GetInstance().IsOnline()) {
       vTaskDelay(pdMS_TO_TICKS(5000));
     }
-    // 上线后等 5 秒让网络稳定, 再取。
+    // 上线后等 5 秒让网络稳定, 再取 (MiFi 恢复同此路径)。
     vTaskDelay(pdMS_TO_TICKS(5000));
+    // fix21b: SNTP 网络对时 (只启一次; smooth 模式不跳变系统时钟,
+    // 同步回调喂统一时钟作网络源, 与 GPS 互兜底)。
+    {
+      static bool s_sntpStarted = false;
+      if (!s_sntpStarted) {
+        s_sntpStarted = true;
+        // CONFIG_LWIP_SNTP_MAX_SERVERS=1, 只配一个 (阿里云 NTP 国内快)。
+        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
+        cfg.smooth_sync = true;
+        cfg.sync_cb = [](struct timeval* tv) {
+          if (tv && tv->tv_sec > 0)
+            clockGlobalOfferNet((int64_t)tv->tv_sec, millis());
+        };
+        if (esp_netif_sntp_init(&cfg) != ESP_OK)
+          ESP_LOGW(TAG, "SNTP init failed, HTTP Date still feeds clock");
+      }
+    }
     if (!GaugeBridge::GetInstance().IsOnline()) continue;
 
-    // 位置: GPS 有定位用 GPS 坐标 (城市名尽力反查), 否则用默认位置。
-    double lat = kDefaultLat, lon = kDefaultLon;
-    char city[16] = "北京";
-    if (g_vd.gpsFix) {
-      lat = g_vd.gpsLat;
-      lon = g_vd.gpsLon;
-      fetchCity(lat, lon, city, sizeof city);
-    }
-    WeatherSnapshot w;
-    if (fetchWeather(lat, lon, city, &w)) {
-      fetchAir(lat, lon, &w);
-      xiaozhiPageSetWeather(w);
-      ESP_LOGI(TAG, "weather ok: %s %dC cond %d hum %d%% wind L%d",
-               w.city, w.tempC, w.cond, w.humidity, w.windLevel);
-    } else {
-      ESP_LOGW(TAG, "weather fetch failed, keep old snapshot");
-    }
-    // 家里卡：公开版本默认未配置（不连任何服务）。
-    // 想接自己的服务时，在这里取数并调 xiaozhiPageSetHome(h) 回填，
-    // 做法见 MANUAL.md「小智页」一节。
-    // 未配置时小智页家里卡显示「未配置」，不留旧数据装实时。
-    // 30 分钟一轮 (5 秒一段, 离线/断线早醒)。
-    for (uint32_t waited = 0; waited < kFetchIntervalMs; waited += 5000) {
-      vTaskDelay(pdMS_TO_TICKS(5000));
-      if (!GaugeBridge::GetInstance().IsOnline()) break;
+    // 在线会话: 家里 60 秒一轮 (失败 15 秒重试), 天气到期才取且排在
+    // 家里之后 (旧逻辑天气排前面, 最坏堵家里 45 秒)。
+    while (GaugeBridge::GetInstance().IsOnline()) {
+      lastHomeAttemptMs = millis();
+      HomeSnapshot h;
+      uint32_t homeDelayMs;
+      if (fetchHome(&h)) {
+        xiaozhiPageSetHome(h);
+        GaugeBridge::GetInstance().SetHomeSnapshot(h);  // 二期 A 组：回填给 gauge.home_status 工具读
+        ESP_LOGI(TAG, "home ok: lights %d/%d services %d/%d",
+                 h.lightsOn, h.lightsOff, h.hubOk, h.hubTotal);
+        homeDelayMs = kHomeIntervalMs;
+      } else {
+        // fix21: 失败保留上次快照 (页面+桥都不覆盖), 不空白; 15 秒重试。
+        // 从未成功过时快照保持初始 offline, 页面显 --。
+        ESP_LOGD(TAG, "home not configured or fetch failed, keep last snapshot");
+        homeDelayMs = kHomeIntervalMs;  // 未配置时不密重试; 接了服务可改回 kHomeRetryMs
+      }
+      s_kick = false;  // 本轮已拉, 消费 kick (取数期间新到的 kick 同样已覆盖)
+
+      // fix23: 进小智页 kick 且天气从未成功 -> 本轮一并拉天气,
+      // 不等重试到期 (kick 在等待段消费并 break 到本轮)。
+      if (!weatherEverOk && s_kickWeather) nextWeatherMs = 0;
+      s_kickWeather = false;
+      if (nextWeatherMs == 0 ||
+          (int32_t)(millis() - nextWeatherMs) >= 0) {
+        // 位置: GPS 有定位用 GPS 坐标 (城市名尽力反查), 否则默认北京。
+        double lat = kDefaultLat, lon = kDefaultLon;
+        char city[16] = "北京";
+        if (g_vd.gpsFix) {
+          lat = g_vd.gpsLat;
+          lon = g_vd.gpsLon;
+          fetchCity(lat, lon, city, sizeof city);
+        }
+        WeatherSnapshot w;
+        if (fetchWeather(lat, lon, city, &w)) {
+          fetchAir(lat, lon, &w);
+          xiaozhiPageSetWeather(w);
+          ESP_LOGI(TAG, "weather ok: %s %dC cond %d hum %d%% wind L%d",
+                   w.city, w.tempC, w.cond, w.humidity, w.windLevel);
+          weatherEverOk = true;  // fix23
+          nextWeatherMs = millis() + kWeatherIntervalMs;
+        } else {
+          ESP_LOGW(TAG, "weather fetch failed, keep old snapshot");
+          // fix23: 从未成功 30 秒重试, 成功过 5 分钟; 快照保留。
+          nextWeatherMs = millis() +
+              (weatherEverOk ? kWeatherRetryMs : kWeatherFirstRetryMs);
+        }
+      }
+
+      // 等下一轮家里取数 (1 秒一段): 离线早醒回外层等恢复; 进小智页
+      // kick 早醒立即重拉 (距上次尝试 <10 秒则忽略, 防切页刷接口)。
+      for (uint32_t waited = 0; waited < homeDelayMs; waited += 1000) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (!GaugeBridge::GetInstance().IsOnline()) break;
+        if (s_kick) {
+          s_kick = false;
+          if ((uint32_t)(millis() - lastHomeAttemptMs) >= 10000) break;
+        }
+      }
     }
   }
 }

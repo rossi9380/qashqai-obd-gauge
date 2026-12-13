@@ -50,6 +50,8 @@ void GaugeDisplay::SetChatMessage(const char* role, const char* content) {
     GaugeBridge::GetInstance().SetChatState(GaugeChatState::Idle);
     return;
   }
+  if (strcmp(role, "user") == 0)
+    GaugeBridge::GetInstance().NoteUserMessage();  // fix23: 转思考态
   GaugeBridge::GetInstance().SetChatMessageOnly(content);
   GaugeBridge::GetInstance().OnChatActivity();
 }
