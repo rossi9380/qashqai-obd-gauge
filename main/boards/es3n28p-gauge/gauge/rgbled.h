@@ -8,3 +8,4 @@
 
 void rgbLedBegin();  // setup() 里调一次
 void rgbLedTask();   // loop() 里调，约 21ms 一次 (P2-32)
+void rgbLedOffNow(); // 睡前/静默核查立即灭灯 (WS2812 黑色静态电流切不断, VCC 无门控)

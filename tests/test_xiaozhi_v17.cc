@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
   // 顶栏: 状态文字(21..69) + 日期(右缘 312) 之间留足车速转速居中区
   CHECK(cjkWidth("11月25日 · 农历十月初六", 9) <= 106 + 6, "date width fits");
   CHECK(cjkWidth("120", 12) + cjkWidth(" km/h", 9) + cjkWidth(" · ", 9) +
-        cjkWidth("8000", 12) + cjkWidth(" r/min", 9) <= 137, "speed+rpm worst fits gap");
+        cjkWidth("8000", 12) + cjkWidth(" RPM", 9) <= 137, "speed+rpm worst fits gap");
 
   // ---- 2. 猫姿势优先级 ----
   CHECK(selectPose(false, C_IDLE, true, 36, 0, true, 12, 0, 60000) == P_SLEEP, "offline->sleep beats hot");
@@ -200,11 +200,11 @@ int main(int argc, char** argv) {
   CHECK(contains(bridgeCc, "wakeEntry_"), "wakeEntry flag");
   CHECK(contains(bridgeCc, "if (!wakeEntry_) return;"), "idle return gated on wake entry");
   CHECK(contains(bridgeCc, "wakeEntry_ = true;"), "WakeXiaozhi sets wake entry");
-  // 字库: 11 缺字已补 + 总数 1430 (公开版删一字, 作者署名补「搜」一字)
+  // 字库: 11 缺字已补 + 总数 1463 (fix4 补 72 字, fix25 补斗等 34 字)
   const char* needHex[] = {"0x4ECA", "0x5385", "0x6674", "0x6E7F", "0x826F", "0x8D27",
                            "0x9634", "0x96E8", "0x96EA", "0x96F7", "0x96FE"};
   for (auto h : needHex) CHECK(contains(fontH, h), "font has new glyph");
-  CHECK(contains(fontH, "FONT_CJK_9 = {9, 1430,"), "font count 1430 (public: one glyph removed, author signature glyph added)");
+  CHECK(contains(fontH, "FONT_CJK_9 = {9, 1463,"), "font count 1463");
   // 猫图: 11 姿势全在 assets.h, 尺寸 fit 100×105 猫框
   const char* cats[] = {"IMG_CAT_DEFAULT", "IMG_CAT_LISTEN", "IMG_CAT_TALK",
     "IMG_CAT_STRETCH", "IMG_CAT_HOT", "IMG_CAT_COLD", "IMG_CAT_RAIN",
@@ -232,7 +232,7 @@ int main(int argc, char** argv) {
   CHECK(cjkWidth("平均油耗 8.2", 9) <= 73, "avg fuel fits vehicle card");
   CHECK(cjkWidth("故障码 2 个", 9) <= 73, "dtc text fits vehicle card");
   CHECK(cjkWidth("灯 开2个·关4个", 9) <= 71, "lights row fits home card");
-  CHECK(cjkWidth("未配置", 12) <= 71, "unconfigured placeholder fits home card");
+  CHECK(cjkWidth("服务 32 项全绿", 9) <= 77, "hub row fits home card");
   CHECK(cjkWidth("本趟时长", 9) <= 43, "trip label fits cell");
   CHECK(cjkWidth("42 分钟", 12) <= 43, "trip value fits cell");
   CHECK(cjkWidth("18.6 km", 12) <= 43, "trip km fits cell");

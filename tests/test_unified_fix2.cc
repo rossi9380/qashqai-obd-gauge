@@ -503,8 +503,8 @@ int main(int argc, char** argv) {
         else if (x == 2000) n2000++;
         else if (x == 5000) n5000++;
       }
-      CHECK(n1000 == 5 && n500 == 1 && n2000 == 7 && n5000 == 9,
-            "uds: intervals are 5x1000 + 1x500 + 7x2000 + 9x5000");
+      CHECK(n1000 == 4 && n500 == 1 && n2000 == 4 && n5000 == 13,
+            "uds: intervals are 4x1000 + 1x500 + 4x2000 + 13x5000 (fix26 P1-3 slowdown)");
       // 现实参数下的最大间隔：UI 绘制 1-20ms、响应 5-20ms。
       int c = 0;
       uint32_t g1 = simMaxTorqueGap(iv, 1, 5, 120000, &c);
@@ -529,19 +529,20 @@ int main(int argc, char** argv) {
       printf("  [uds sim] draw=100ms resp=100ms: max 0x1214 gap=%u ms, hits=%d (boundary probe, not a gate)\n", g6, c);
     }
   }
-  // 源码防漂移：轮询轮转 + 每调用最多一个请求 + 交替 + 2ms 延迟 + 150ms 等待。
-  CHECK(contains(obdcpp, "s_udsIdx = (s_udsIdx + 1) % UDS_N;"),
-        "source uds: round-robin advances one index per call");
-  CHECK(contains(obdcpp, "if (now - s_udsLast[s_udsIdx] < s_uds[s_udsIdx].intervalMs) continue;"),
+  // 源码防漂移 (fix26 P1-3 更新): 资格判定只读 + 执行单查 + 快项优先 +
+  // 逾期比例统一调度 (原严格交替 altUds 已删, 见 test_fix26 仿真)。
+  CHECK(contains(obdcpp, "static bool udsEligible(int idx, uint32_t now) {"),
+        "source uds: eligibility check split out (read-only)");
+  CHECK(contains(obdcpp, "return now - s_udsLast[idx] >= s_uds[idx].intervalMs;"),
         "source uds: per-DID interval check before sending");
   CHECK(contains(obdcpp, "UdsResult r = udsQuery(s_uds[s_udsIdx], out, outLen);"),
-        "source uds: one query issued per pollOnce call");
-  { std::string pollOnce = functionBody(obdcpp, "static void udsPollOnce(uint32_t now) {");
-    CHECK(!pollOnce.empty(), "source uds: udsPollOnce body found");
-    CHECK(countOccurrences(pollOnce, "return;") == 1,
-          "source uds: udsPollOnce returns after the first due DID (at most one request per call)"); }
-  CHECK(contains(obdcpp, "static bool altUds = false;") && contains(obdcpp, "altUds = !altUds;"),
-        "source uds: obdTask alternates Mode01 and UDS each call");
+        "source uds: one query issued per udsPollIdx call");
+  { std::string pollIdx = functionBody(obdcpp, "static void udsPollIdx(int idx, uint32_t now) {");
+    CHECK(!pollIdx.empty(), "source uds: udsPollIdx body found"); }
+  CHECK(!contains(obdcpp, "altUds"),
+        "source uds: strict Mode01/UDS alternation removed (fix26)");
+  CHECK(contains(obdcpp, "const int kFast[2] = {P_RPM, P_SPEED};"),
+        "source uds: rpm/speed fast-priority in obdTask (fix26)");
   CHECK(contains(maincpp, "vTaskDelay(pdMS_TO_TICKS(2));"),
         "source uds: gauge loop ends with vTaskDelay(2ms)");
   CHECK(contains(obdcpp, "uint32_t deadline = millis() + 150;"),
@@ -571,7 +572,7 @@ int main(int argc, char** argv) {
           "source torque: g_vd.powerKw has no assignment or reader in main.cpp (deleted, fix3 O9)");
     CHECK(contains(obdcpp, "{0x04, cvPct,     500,  &g_vd.load, 1},"),
           "source torque: P_LOAD (0x04) dest is &g_vd.load, 500ms interval");
-    CHECK(contains(obdcpp, "if (s_defs[s_pollIdx].dest) *s_defs[s_pollIdx].dest = v;"),
+    CHECK(contains(obdcpp, "if (s_defs[idx].dest) *s_defs[idx].dest = v;"),
           "source torque: load written only on successful obdQuery (inside success branch)");
     CHECK(contains(maincpp, "uint32_t now = millis();"),
           "source torque: derivedTask latches millis() once per run");

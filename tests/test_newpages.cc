@@ -149,7 +149,9 @@ int main(int argc, char** argv) {
   std::string bgH = readFile(gauge + "/newpage_bg.h");
   std::string bgCpp = readFile(gauge + "/newpage_bg.cpp");
   std::string bgDataH = readFile(gauge + "/newpage_bg_data.h");
-  std::string facesPy = readFile(board + "/../../../../docs/gpt-review-supplement/newpage-faces/make_doubao_faces.py");
+  const char* docsEnv = getenv("DOCS_SUPP");  // P1-03: 审计包压平后 board 相对路径失效, 优先环境变量
+  std::string facesPy = readFile(docsEnv ? std::string(docsEnv) + "/newpage-faces/make_doubao_faces.py"
+                                         : board + "/../../../../docs/gpt-review-supplement/newpage-faces/make_doubao_faces.py");
   CHECK(!dataH.empty() && !uiCpp.empty() && !vbCpp.empty() && !storeCpp.empty() && !assetsH.empty(),
         "源码读入: data.h/ui.cpp/vbpages.cpp/store.cpp/assets.h 均非空");
 
@@ -274,10 +276,10 @@ int main(int argc, char** argv) {
       snprintf(msg, sizeof msg, "§6 %s 值高 %dpx <= 26px (y+24..y+50)", t.label, fh);
       CHECK(fh <= 26, msg);
     }
-    // 运行时 7 字串 font2 56px <= 60 (font4 84px 超); 平均油耗 font4 35px + L 5px = 40 <= 60,
-    // 全称 L/100km 35px + 35px = 70 > 60, 故画 "L" 缩写 (标签 "平均油耗" 已明示单位)
+    // 运行时 7 字串 font2 56px <= 60 (font4 84px 超); 平均油耗 font4 35px + L 6px = 41 <= 60,
+    // 全称 L/100km fix26 真宽 43px, 35+43=78 > 60, 故画 "L" 缩写 (标签 "平均油耗" 已明示单位)
     CHECK(textWidth2("1:42:13") == 56 && textWidth4("1:42:13") == 84, "§6 运行时 font2 (font4 超 60px)");
-    CHECK(textWidth4("7.8") == 35 && cjkStrWidth("L/100km", FONT_CJK_9) == 35, "§6 油耗 font4 35px, 全称单位 35px, 合计 70 > 60 故缩写 L");
+    CHECK(textWidth4("7.8") == 35 && cjkStrWidth("L/100km", FONT_CJK_9) == 43, "§6 油耗 font4 35px, 全称单位真宽 43px, 合计 78 > 60 故缩写 L");
     // 水温/负荷长到 font4 是真长大 (King 页 font2 16px -> 26px)
     CHECK(textWidth4("81") == 28 && textWidth4("28") == 28, "§6 水温/负荷 font4 宽 28px");
   }
@@ -377,8 +379,8 @@ int main(int argc, char** argv) {
   CHECK(contains(uiCpp, "if (g_page != PAGE_KING_CYBER) {"), "§13 变体页跳过左列车速/转速行");
   CHECK(contains(uiCpp, "g_draw->fillRect(0, 0, 94, 240, TFT_BLACK);"), "§13 fix20c King 左列纯黑底 x<94 (全页统一纯黑)");
   // 顶栏车里温度变体页白色 (King 页仍金色)
-  CHECK(contains(uiCpp, "uint16_t cabinCol = cyber ? (g_vd.cabinValid ? TFT_WHITE : C_DIM) : C_GOLD;"),
-        "§13 变体顶栏车里温度白色/无效灰, King 金色");
+  CHECK(contains(uiCpp, "uint16_t cabinCol = g_vd.cabinValid ? (cyber ? TFT_WHITE : C_GOLD) : C_DIM;"),
+        "§13 变体顶栏车里温度白色, King 金色, 两页无效整串灰 (fix27)");
   // 人物盘 r40 不挡数字: 盘边 r40 < 数字半径 r56, 间隙 16px; 数字 0/8 在盘外
   {
     double dx0 = 236 + 55 * sin(-125.0 * 3.14159265 / 180.0);  // 数字 0 x (角 -125°)
@@ -634,9 +636,9 @@ int main(int argc, char** argv) {
         "§19 Arc 底栏流速死格换运行时间");
   CHECK(!contains(vbCpp, "vbPidStr(P_FUEL_RATE"),
         "§19 Arc 底栏不再读燃油流速 0x5E");
-  CHECK(contains(vbCpp, "s_gpsSnrCache = -2;") &&
-        contains(vbCpp, "pdText(216, 190, b, col, PF_2, ML_DATUM);"),
-        "§19 fix20 GPS 信号强度数值/缓存失效");
+  // fix25: 信号强度数值改为每星 SNR 柱 + 状态卡手动缓存代次失效
+  CHECK(contains(vbCpp, "gpsSnrBars") && contains(vbCpp, "s_gPageGen++"),
+        "§19 fix25 GPS 每星信号柱/缓存失效");
   CHECK(266 + 24 <= 290 && 290 + 24 <= 320,
         "§19 GPS 信号标签/值几何不溢出不重叠");
 

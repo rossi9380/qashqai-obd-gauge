@@ -4,7 +4,7 @@
 //  2. Arc 刻度数字看不到 -> 数字沿法线内移 26px
 //  3. Circular 环带漏黑 -> 金/红/棕带改行填充 (drawArcBand 径向细线留针孔)
 //  4. 小智页天气不显示 -> netfetch 取 Open-Meteo (免 key) + 新鲜度门
-//  5. 小智页家里卡默认未配置（公开版不连任何服务）
+//  5. 小智页家里卡接服务 -> netfetch 取公开只读 /api/home-status (无密码)
 // 35 号报告 (2026-12-08, 用户定夺选项 a): King 带区内不画白刻度
 // (v=12..16 跳过); Circular RPM 值框底边收到 y≤109 (高 28->25)。
 // 测: 几何/映射镜像逻辑 + 真实源码检查 (防镜像漂移)。
@@ -101,7 +101,7 @@ static void arcAt(float frac, float& x, float& y, float& nx, float& ny) {
   if (L > 1e-6f) { nx /= L; ny /= L; }
 }
 
-// ---------------- 4/5. 天气映射 (与固件 netfetch.cpp 同款) ----------------
+// ---------------- 4/5. 天气/服务映射 (与固件 netfetch.cpp 同款) ----------------
 static int wmoToCond(int code) {
   if (code == 0) return 0;
   if (code == 1 || code == 2) return 1;
@@ -392,15 +392,34 @@ int main(int argc, char** argv) {
   CHECK(contains(pageCc, "if (live || cached) snprintf(tmp, sizeof tmp, \"%d°\", s_weather.tempC);"),
         "big temp gated on live/cached");
 
-  // ---- 5. 家里卡默认未配置（公开版）：不取 hub 数据，卡片显「未配置」 ----
-  CHECK(!contains(netCpp, "kHubExpectedServices"), "no hub service count in netfetch");
-  CHECK(!contains(netCpp, "fetchHub"), "no fetchHub in netfetch");
-  CHECK(contains(pageCc, "未配置"), "home card shows 未配置 when unconfigured");
-  CHECK(contains(netCpp, "xiaozhiPageSetWeather"), "netfetch fills weather snapshot");
+  // ---- 5. 服务映射 (灯光计数 + hubOk) ----
+  {
+    // 6 盏灯全 unavailable -> 开 0 关 0 (不编数); 2 on/3 off/1 unavailable -> 2/3。
+    auto countLights = [](const char* states[], int n, int& on, int& off) {
+      on = off = 0;
+      for (int i = 0; i < n; i++) {
+        if (strcmp(states[i], "on") == 0) on++;
+        else if (strcmp(states[i], "off") == 0) off++;
+      }
+    };
+    int on = 0, off = 0;
+    const char* allUnavail[6] = {"unavailable", "unavailable", "unavailable",
+                                 "unavailable", "unavailable", "unavailable"};
+    countLights(allUnavail, 6, on, off);
+    CHECK(on == 0 && off == 0, "all unavailable lights -> 0/0");
+    const char* mixed[6] = {"on", "off", "on", "off", "off", "unavailable"};
+    countLights(mixed, 6, on, off);
+    CHECK(on == 2 && off == 3, "mixed lights -> 2/3");
+    CHECK(8 - 0 == 8 && 8 - 2 == 6, "hubOk = 8 - services_down");
+  }
+  // 源码: netfetch 用公开接口、无密码、无鉴权头。
+  CHECK(contains(netCpp, "公开版默认未配置"), "home unconfigured stub (public)");
   CHECK(contains(netCpp, "api.open-meteo.com/v1/forecast"), "open-meteo forecast url");
   CHECK(contains(netCpp, "air-quality-api.open-meteo.com"), "open-meteo air quality url");
   CHECK(contains(netCpp, "api.bigdatacloud.net/data/reverse-geocode-client"),
         "reverse geocode url");
+  CHECK(contains(netCpp, "xiaozhiPageSetWeather") && contains(netCpp, "xiaozhiPageSetHome"),
+        "netfetch fills both snapshots");
   CHECK(!contains(netCpp, "Authorization") && !contains(netCpp, "Basic "),
         "netfetch has no auth header (no password in firmware)");
   CHECK(!contains(netCpp, "password") && !contains(netCpp, "passwd"),

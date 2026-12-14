@@ -161,17 +161,26 @@ int main() {
   const uint16_t FG = 0xFFFF, BG = VB_FOOTBG;
 
   // ================= A. 奇数宽度 / nibble 边界 =================
-  // A1. 生产字库格式约束：宽只 8/16，全偶数（奇数宽度在生产字库中不存在）
+  // A1. 生产字库格式约束 (fix26 P1-4 更新): 宽字形 16, 窄字形按真实
+  // advance (奇偶均可, 如 m=16/M=14/k=10/°=7); 窄字形右列 alpha 必须
+  // 为 0 (旧半宽格 w=8 把右半笔画裁掉, 右缘 alpha=15 即裁切证据)。
   {
-    bool widthsOk = true, evenOk = true;
+    bool widthsOk = true, rightClear = true;
     for (int i = 0; i < (int)FONT_GRAY4_16.count; i++) {
-      uint8_t w = FONT_GRAY4_16.glyphs[i].w;
-      if (w != 8 && w != 16) widthsOk = false;
-      if (w % 2 != 0) evenOk = false;
+      const CjkGlyph4& g = FONT_GRAY4_16.glyphs[i];
+      if (g.w < 1 || g.w > 16) widthsOk = false;
+      if (g.cp < 0x2E80 && g.cp != 0x2103) {  // ℃ 全宽符号墨迹顶格, 非裁切
+        for (int y = 0; y < 16; y++) {
+          int bit = y * g.w + (g.w - 1);
+          uint8_t b = FONT_GRAY4_16.data[g.off + bit / 2];
+          uint8_t a = (bit % 2 == 0) ? (b >> 4) : (b & 0x0F);
+          if (a != 0) rightClear = false;
+        }
+      }
     }
-    CHECK(widthsOk, "A1: all production glyph widths are 8 or 16");
-    CHECK(evenOk, "A1: all production glyph widths are even");
-    printf("A1: widths 8/16 only, all even (odd widths do not exist in production font)\n");
+    CHECK(widthsOk, "A1: all production glyph widths within 1..16");
+    CHECK(rightClear, "A1: narrow glyphs right column alpha=0 (no right clipping, fix26)");
+    printf("A1: narrow widths are true advances, right column clear (fix26 P1-4)\n");
   }
   // A2. 逐字形解码访问边界：每次读字节下标都在 [off, off+nbytes) 内；
   //     末像素 bit=w*16-1（奇数位）取末字节低 nibble，不越界读下一字节。
@@ -334,16 +343,18 @@ int main() {
   // B2. ASCII 与中文混排 + 空格：宽度按 advance，空格 8px 无墨
   {
     t.fill(BG);
-    drawCjkSprGray4(t, 8, 211, "转速 RPM", FONT_GRAY4_16, FG);   // 16+16+8+8+8+8=64
-    drawCjkSprGray4(t, 128, 211, "CAN 监听", FONT_GRAY4_16, FG);  // 8+8+8+16+16=56
-    drawCjkSprGray4(t, 248, 211, "水温 °C", FONT_GRAY4_16, FG);   // 16+16+8+8+8=56
+    // fix26 P1-4 真宽: 转速 RPM=16+16+8+11+11+14=76, CAN 监听=11+11+12+8+16+16=74,
+    // 水温 °C=16+16+8+7+11=58 (旧半宽格 64/56/56 是裁切宽, 不再作准)
+    drawCjkSprGray4(t, 8, 211, "转速 RPM", FONT_GRAY4_16, FG);
+    drawCjkSprGray4(t, 128, 211, "CAN 监听", FONT_GRAY4_16, FG);
+    drawCjkSprGray4(t, 248, 211, "水温 °C", FONT_GRAY4_16, FG);
     int bx0, by0, bx1, by1;
     bool ok = true;
-    if (!inkBBox(t, 8, 211, 71, 226, BG, bx0, by0, bx1, by1) || bx1 > 71) ok = false;
+    if (!inkBBox(t, 8, 211, 83, 226, BG, bx0, by0, bx1, by1) || bx1 > 83) ok = false;
     if (inkCount(t, 40, 211, 47, 226, BG) != 0) ok = false;  // "转速 RPM" 的空格
-    if (!inkBBox(t, 128, 211, 183, 226, BG, bx0, by0, bx1, by1) || bx1 > 183) ok = false;
-    if (inkCount(t, 152, 211, 159, 226, BG) != 0) ok = false;  // "CAN 监听" 的空格
-    if (!inkBBox(t, 248, 211, 303, 226, BG, bx0, by0, bx1, by1) || bx1 > 303) ok = false;
+    if (!inkBBox(t, 128, 211, 201, 226, BG, bx0, by0, bx1, by1) || bx1 > 201) ok = false;
+    if (inkCount(t, 162, 211, 169, 226, BG) != 0) ok = false;  // "CAN 监听" 的空格
+    if (!inkBBox(t, 248, 211, 305, 226, BG, bx0, by0, bx1, by1) || bx1 > 305) ok = false;
     CHECK(ok, "B2: mixed ASCII+CJK strings fit, space gaps empty");
   }
   // B3. 数值由短变长、由长变短：先恢复底色再画则无残留；不恢复直接画则有残留

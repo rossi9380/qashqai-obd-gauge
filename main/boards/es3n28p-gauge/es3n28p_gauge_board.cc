@@ -6,9 +6,7 @@
 // 也不建 LVGL 对象；GaugeDisplay 只写桥的共享状态，不画图。
 // 麦克风：ES8311 输入增益先降一档作基线（前置验证 RMS 21k–27k 偏高，
 // 二期实车校准增益/底噪/直流偏置三选一）。
-// 唤醒词：默认上游「你好小智」（AFE WakeNet9 模型）；想换自己的唤醒词时改
-// config.json（CONFIG_USE_CUSTOM_WAKE_WORD + CONFIG_CUSTOM_WAKE_WORD），
-// 并重烧 generated_assets.bin。长按 1 秒手动唤醒是兜底（不依赖唤醒模型）。
+// 唤醒词：不设（长按 1 秒手动唤醒是兜底；触屏的“你好小智”已关闭，不自动恢复）。
 // ============================================================
 #include "wifi_board.h"
 #include "codecs/es8311_audio_codec.h"
@@ -20,7 +18,9 @@
 
 #include <driver/i2c_master.h>
 #include <esp_log.h>
+#include <esp_sleep.h>
 
+#include "deepsleep.h"  // P1-01: 定时唤醒静默核查 (等结论再启动小智核心)
 #include "gauge_bridge.h"
 #include "gauge_display.h"
 #include "gauge_task.h"  // gaugeStartTask()
@@ -69,7 +69,11 @@ class Es3n28pGaugeBoard : public WifiBoard {
     io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
     io_conf.intr_type = GPIO_INTR_DISABLE;
     gpio_config(&io_conf);
-    gpio_set_level(AUDIO_PA_ENABLE_PIN, 0);
+    // P1-01: 定时唤醒静默核查期功放保持禁用 (高), 不出提示音;
+    // 静默退出时 deepsleep.cpp 拉低使能。其余唤醒照常使能。
+    bool timerWake =
+        esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+    gpio_set_level(AUDIO_PA_ENABLE_PIN, timerWake ? 1 : 0);
   }
 
  public:
@@ -83,10 +87,15 @@ class Es3n28pGaugeBoard : public WifiBoard {
     // 仪表任务（FreeRTOS，优先级 5）：UI + OBD + GPS + DS18B20 + 桥 Tick。
     // 屏幕（SPI/面板）由仪表任务的 uiBegin()->tft.init() 初始化，本板不碰。
     gaugeStartTask();
+    // P1-01: 定时唤醒静默核查 —— 在此阻塞等仪表任务结论, 小智
+    // 核心 (音频/WiFi/唤醒词) 尚未启动, 核查期不亮屏不自检不
+    // 出声; 有活动才返回继续正常开机, 全静默仪表任务直接再睡
+    // (本行不返回)。非定时唤醒立即返回, 开机时序不变。
+    deepSleepWaitSilentCheck();
     // 仪表 MCP 工具（gauge.get_status / switch_page / read_data / explain_dtc /
     // trip_summary / add_memo / list_memos / set_wallpaper）
     GaugeBridge::GetInstance().RegisterMcpTools();
-    ESP_LOGI(TAG, "ES3N28P gauge board ready (12 pages, mic gain baseline -1 notch)");
+    ESP_LOGI(TAG, "ES3N28P gauge board ready (11 pages, mic gain baseline -1 notch)");
   }
 
   virtual AudioCodec* GetAudioCodec() override {

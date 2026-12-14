@@ -63,6 +63,10 @@ class TFT_eSPI {
   void init();
   void setRotation(uint8_t r);
   void invertDisplay(bool i);
+  // P1-01: ILI9341 面板睡眠/唤醒。sleep=true 发 DISPOFF(0x28)+
+  // SLPIN(0x10) (控制器进 uA 级, 背光另行关); false 发
+  // SLPOUT(0x11)+等 120ms+DISPON(0x29)。未 init 时无操作。
+  void panelSleep(bool sleep);
 
   // ---- 图元（画进帧缓冲，累计脏矩形；不直接碰 SPI） ----
   void fillScreen(uint32_t color);

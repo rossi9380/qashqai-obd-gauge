@@ -104,7 +104,7 @@ Button gestures (physical 12mm button):
 | 3 | Arc II | Thick amber arc, clock + cabin temperature on top, RPM box beside speed, big voltage/run-time/avg-consumption bottom bar |
 | 4 | Tach | Large avatar with four expressions following RPM + big RPM/speed |
 | 5 | Health | Health status cards (old fuel slot now shows run time; unsupported slots show `--`) |
-| 6 | GPS | GPS speed, satellite count, lat/lon/altitude; `--` or last-fix time without a fix |
+| 6 | GPS | Live track (auto aspect-fit) + mini compass rotating with heading, GPS vs OBD speed, heading/altitude/lat/lon, parking position distance/bearing, 2D/3D fix state, GPS/BeiDou per-constellation counts, HDOP, per-satellite signal bars, clock source; `--` without a fix |
 | 7 | GT3 | GT racing style: 20 circular RPM dots on top (green→yellow→orange→red), twin bracket arcs tracking RPM, big center speed, 6 data cells |
 | 8 | Retro | Retro-style dial |
 | 9 | Simple | Six big cells: speed/RPM/coolant/voltage/load/intake temp, speed color-banded |
@@ -234,7 +234,7 @@ Known issues (verified vs unverified, kept separate):
 
 - **This version still needs on-car verification**: the redesign (King long-strip pure black, GT3 circular-dot RPM bar, new Simple/GPS layouts) is flashed with read-back verified and bench SHOT frames checked, but has not completed a road test. The previous version was verified at idle on the real car (OBD readings, CAN listening, gear 0x41F and door 0x454 decoding, turn-signal display).
 - **GPS fix**: module and NMEA work, but the antenna must move outside the case, ceramic side horizontal to the sky, several minutes in the open. Inside the case/car it may never fix.
-- **Boot reboot fixed (bench-verified)**: wake engine prebuilt before networking with heap gate + backoff; 12 cold boots, zero restarts. In-car long-term observation pending.
+- **Boot reboot fixed (bench-verified)**: wake engine prebuilt before networking with heap gate + backoff; 20 cold boots, zero restarts. In-car long-term observation pending.
 - **Deep sleep**: sleeps 5 min after engine-off; door/button/timer wake implemented, in-car wake not yet verified.
 - **Shutdown summary** appears ~3 s after engine-off for 8 s. Clock is GPS/network dual-source. Stored DTCs with MIL off are labelled as stored codes. Long-press DTC clear asks for on-screen confirmation first.
 - **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky (Diag page shows USB counters); does not affect in-car use. Reopen the port or reset and retry.

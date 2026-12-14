@@ -83,6 +83,18 @@ struct GaugeSnapshot {
   int driveScore = -1;       // 驾驶评分 0-100
   int accelBestMs = -1;      // 最快 0-100 毫秒
   float fuelLastTank = -1;   // 上箱油油耗 L/100km
+  // fix24: 屏幕全部数据给语音工具 (用户: 卫星/车速/转速一系列全部给他)
+  float loadPct=0, throttlePct=0, intakeTempC=0, mafGs=0, runtimeS=0;
+  float timingDeg=0, pedalPct=0, stftPct=0, ltftPct=0, o2b2V=0, thrCmdPct=0;
+  uint32_t pidValidMask=0;  // bit=PidIdx, valid 且样本<10s
+  int gear=-1; bool gearFresh=false;
+  bool doorOpen[4]={}; bool bootOpen=false; bool doorsFresh=false;
+  bool blinkerL=false, blinkerR=false, headlight=false, brakePedal=false;
+  bool lightsFresh=false;
+  int gpsSatsView=0, gpsSatsUsed=0, gpsSnrMax=0;
+  double gpsLat=0, gpsLon=0; float gpsAltM=0, gpsCourseDeg=0; bool gpsCourseValid=false;
+  int clockSource=0; bool clockValid=false; bool clockCalibrated=false;
+  char clockText[32]={};  // "2026-12-14 04:05:06" 北京时间, 无源空
 };
 
 class GaugeBridge {
@@ -178,5 +190,11 @@ class GaugeBridge {
   std::atomic<uint8_t> wakeFeedback_{0};
   std::atomic<uint32_t> wakeFeedbackSinceMs_{0};
   std::atomic<bool> wakeFeedbackPending_{false};
+  // fix24: 语音切到仪表页后停留, 对话续轮聆听不拉回小智页;
+  // 对话结束(Idle)或再次唤醒才清。
+  std::atomic<bool> userPageOverride_{false};
+ public:
+  bool UserPageOverride() { return userPageOverride_.load(); }
+ private:
   std::atomic<bool> wakeHeardUser_{false};
 };

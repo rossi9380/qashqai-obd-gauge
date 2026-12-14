@@ -2,7 +2,7 @@
 // 简表页专项主机测试 (PAGE_SIMPLE, fix20 外部改版 page10)
 // 六大格 154x68 (x4/162, y28/99/170): 车速/转速/水温/电压/负荷/进气温度,
 // 标签 CJK_12 左上 + 单位 CJK_12 右上 + 数值 font6 右对齐, 左侧竖条
-// (第一行青, 其余暗线色); 车速变色分档; 顶栏时间+运行左/车内温度右;
+// (fix27 亮版A 六格同亮青); 车速变色分档; 顶栏时间+运行左/车内温度右;
 // 无数据 "--" 灰。测: 布局几何镜像 + 格式化镜像 + 源码检查。
 // 用法: g++ -std=c++17 test_simple_page.cc -o test_simple_page
 //       ./test_simple_page [gauge 源码目录] [board 目录]
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
     CHECK(contains(sec, "setTextFont(6)"), "values use font6");
     CHECK(contains(sec, "fillRoundRect(cx, cy, 154, 68, 6, SIMPLE_CARD)"), "cells 154x68 card");
     CHECK(contains(sec, "SIMPLE_BG"), "page uses external bg");
-    CHECK(contains(sec, "i < 2 ? SIMPLE_CYAN : SIMPLE_LINE"), "accent bar cyan first row");
+    CHECK(contains(sec, "fillRect(cx, cy + 10, 3, 48, SIMPLE_CYAN)"), "accent bars six bright cyan (fix27 A)");
     CHECK(contains(sec, "cx + 146 - vw"), "value right-aligned");
     CHECK(contains(sec, "s <= 50 ? TFT_WHITE : s <= 80 ? SIMPLE_GREEN"), "speed color bands");
     CHECK(contains(sec, "drawFastHLine(0, 23, 320, SIMPLE_LINE)"), "top bar divider drawn");

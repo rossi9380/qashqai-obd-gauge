@@ -1,7 +1,7 @@
 // Copyright (c) 2026 抖音搜索啊赛 (Douyin search Asai) / rossi9380 - Qashqai OBD Gauge (see NOTICE / LICENSE)
 // ============================================================
 // TFT_eSPI 兼容垫片实现（二期合一固件）
-// 底层：esp_lcd（ILI9341，SPI2 40MHz，LCDWiki 同款面板与初始化序列）
+// 底层：esp_lcd（ILI9341，SPI2 40MHz，同款触屏同款面板与初始化序列）
 //      + PSRAM 帧缓冲（320x240 RGB565）+ 脏矩形回刷。
 // 字体：TFT_eSPI 同款字模（gfx_fonts/）：GLCD 5x7、Font16、Font32rle、
 //      Font64rle、Font7srle、Font72rle、FreeSans 9/12/18pt7b。
@@ -29,7 +29,7 @@
 
 static const char* TAG = "tft_shim";
 
-// ILI9341 厂家自定义初始化序列（LCDWiki 面板厂家序列）
+// ILI9341 厂家自定义初始化序列（与同款触屏 quandong-s3-dev 板完全一致）
 static const ili9341_lcd_init_cmd_t kVendorInit[] = {
     {0xCF, (uint8_t[]){0x00, 0xC1, 0x30}, 3, 0},
     {0xED, (uint8_t[]){0x64, 0x03, 0x12, 0x81}, 4, 0},
@@ -312,6 +312,28 @@ void TFT_eSPI::setRotation(uint8_t r) {
 void TFT_eSPI::invertDisplay(bool i) {
   if (!ready_) return;
   esp_lcd_panel_invert_color((esp_lcd_panel_handle_t)panel_, i);
+}
+
+// P1-01: 面板睡眠/唤醒 (睡前关断 + 静默核查暗屏)。先等在途 DMA
+// 落定再发命令, 避免命令插进像素流。SLPIN 后须等 120ms 才能
+// SLPOUT (ILI9341 数据手册), 唤醒侧在此等满; 睡眠侧随即进
+// ESP deep sleep 或静默核查 (>=45 秒), 不在此空等。
+void TFT_eSPI::panelSleep(bool sleep) {
+  if (!ready_ || !panelIo_) return;
+  auto* io = (esp_lcd_panel_io_handle_t)panelIo_;
+  lcdSyncBarrier(io);
+  if (sleep) {
+    esp_lcd_panel_io_tx_param(io, 0x28, nullptr, 0);  // DISPOFF
+    esp_lcd_panel_io_tx_param(io, 0x10, nullptr, 0);  // SLPIN
+  } else {
+    esp_lcd_panel_io_tx_param(io, 0x11, nullptr, 0);  // SLPOUT
+    vTaskDelay(pdMS_TO_TICKS(120));
+    esp_lcd_panel_io_tx_param(io, 0x29, nullptr, 0);  // DISPON
+    // 面板睡眠期间帧缓冲未推 (静默期 uiTask 停跑), 醒后整屏重推。
+    dirty_ = true;
+    dx0_ = 0; dy0_ = 0;
+    dx1_ = GAUGE_LCD_WIDTH - 1; dy1_ = GAUGE_LCD_HEIGHT - 1;
+  }
 }
 
 // ---------------- 帧缓冲写 + 脏矩形 ----------------

@@ -125,6 +125,18 @@ struct VehicleData {
   // 只由 GSV 刷新, 5 秒无数据超时随 gpsClearStale() 清零 (不残留)。
   uint8_t gpsSatsInView = 0; // GSV 可见卫星总数 (fix15: 多星座按 talker 求和)
   uint8_t gpsSnrMax = 0;     // fix15: GSV 最强卫星 SNR (dB-Hz, 0=无信号数据)
+  // fix25 GPS 全信息页: 全部来自真实 NMEA, 无句/超时清 valid, 显示 --。
+  float gpsHdop = 0;             // GGA 字段 8
+  bool gpsHdopValid = false;
+  uint8_t gpsFixType = 0;        // GSA 字段 2: 1=无定位 2=2D 3=3D
+  bool gpsFixTypeValid = false;
+  uint8_t gpsUsedGps = 0;        // GSA 定位用星: GPS
+  uint8_t gpsUsedBds = 0;        // GSA 定位用星: 北斗
+  bool gpsUsedConstValid = false;
+  uint8_t gpsViewGps = 0;        // GSV 可见: GPS
+  uint8_t gpsViewBds = 0;        // GSV 可见: 北斗
+  uint8_t gpsSnrBars[8] = {0};   // GSV 每星 SNR 降序前 8 (0=无此星/无 SNR)
+  uint8_t gpsSnrBarN = 0;
   float gpsSpeed = 0;      // km/h (真速度)
   float gpsAlt = 0;
   double gpsLat = 0, gpsLon = 0;

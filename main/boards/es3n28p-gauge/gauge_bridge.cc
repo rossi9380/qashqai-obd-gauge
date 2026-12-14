@@ -92,6 +92,29 @@ void GaugeBridge::UpdateSnapshot() {
   s.cabinTempC = g_vd.cabinTemp;
   s.hasCabinTemp = g_vd.cabinValid;
   s.page = g_page;
+  { // fix24 全量屏幕数据
+    uint32_t now = millis();
+    for (int i=0;i<PID_N;i++)
+      if (obdPidValid((PidIdx)i) && obdPidLastOkMs((PidIdx)i)!=0 &&
+          (uint32_t)(now-obdPidLastOkMs((PidIdx)i))<10000) s.pidValidMask |= (1u<<i);
+    s.loadPct=g_vd.load; s.throttlePct=g_vd.throttle; s.intakeTempC=g_vd.intakeTemp;
+    s.mafGs=g_vd.maf; s.runtimeS=g_vd.runtimeS; s.timingDeg=g_vd.timing;
+    s.pedalPct=g_vd.pedal; s.stftPct=g_vd.stft; s.ltftPct=g_vd.ltft;
+    s.o2b2V=g_vd.o2b2; s.thrCmdPct=g_vd.thrCmd;
+    s.gearFresh = g_bc.heard41F && (uint32_t)(now-g_bc.t41F)<2000;
+    s.gear = s.gearFresh ? g_bc.gear : -1;
+    s.doorsFresh = g_bc.heard454 && (uint32_t)(now-g_bc.t454)<2000;
+    for(int i=0;i<4;i++) s.doorOpen[i]=g_bc.doorOpen[i];
+    s.bootOpen=g_bc.bootOpen; s.brakePedal=g_bc.brakePedal;
+    s.lightsFresh = g_bc.heard453 && (uint32_t)(now-g_bc.t453)<2000;
+    s.blinkerL=g_bc.blinkerL; s.blinkerR=g_bc.blinkerR; s.headlight=g_bc.headlight;
+    s.gpsSatsView=g_vd.gpsSatsInView; s.gpsSatsUsed=g_vd.gpsSats; s.gpsSnrMax=g_vd.gpsSnrMax;
+    s.gpsLat=g_vd.gpsLat; s.gpsLon=g_vd.gpsLon; s.gpsAltM=g_vd.gpsAlt;
+    s.gpsCourseDeg=g_vd.gpsCourse; s.gpsCourseValid=g_vd.gpsCourseValid && g_vd.gpsFix;
+    s.clockSource=g_vd.clkSource; s.clockValid=g_vd.clkValid; s.clockCalibrated=g_vd.clkCalibrated;
+    if (g_vd.clkValid) snprintf(s.clockText,sizeof s.clockText,"%04u-%02u-%02u %02u:%02u:%02u",
+      g_vd.clkYear,g_vd.clkMon,g_vd.clkDay,g_vd.clkHour,g_vd.clkMin,g_vd.clkSec);
+  }
   // B 组接线口：驾驶扩展读数填快照（DriveExt_Readout 按值返回，B 组保证
   // 跨任务可调；-1/false = 无数据，下游一律按无数据处理，不编数）
   DriveExtReadout drive = DriveExt_Readout();
@@ -218,6 +241,7 @@ void GaugeBridge::WakeXiaozhi() {
   wakeFeedbackSinceMs_ = millis();
   wakeFeedbackPending_ = true;
   wakeEntry_ = true;  // v17: 唤醒进入，20 秒空闲回落生效
+  userPageOverride_ = false;  // fix24: 再次唤醒恢复切小智页
   uiEnterXiaozhiPage();
   lastChatActivityMs_ = millis();
   Application::GetInstance().StartListening();
@@ -319,15 +343,20 @@ void GaugeBridge::SetChatState(GaugeChatState s, const char* msg) {
       wakeFeedbackSinceMs_ = millis();
     }
     wakeFeedback_ = (uint8_t)WakeFeedback::Listening;
-    wakeFeedbackPending_ = true;
+    // fix24: 只有真唤醒 (Idle->Listening) 才滴+切小智页; 回答后自动
+    // 续轮聆听 (Speaking->Listening) 不拉页, 否则语音切页后又被拉回。
+    if (prev == GaugeChatState::Idle) wakeFeedbackPending_ = true;
   } else if (s == GaugeChatState::Speaking) {
     wakeFeedback_ = (uint8_t)WakeFeedback::None;  // 开始回答, 覆盖层撤
-  } else if (s == GaugeChatState::Idle && prev == GaugeChatState::Listening) {
+  } else if (s == GaugeChatState::Idle) {
+    userPageOverride_ = false;  // fix24: 对话结束, 下次唤醒恢复切小智页
+    if (prev == GaugeChatState::Listening) {
     if (!wakeHeardUser_.load()) {
       wakeFeedback_ = (uint8_t)WakeFeedback::NoHear;  // 没说话/没识别
       wakeFeedbackSinceMs_ = millis();
     } else {
       wakeFeedback_ = (uint8_t)WakeFeedback::None;
+    }
     }
   }
   std::lock_guard<std::mutex> lock(mutex_);
@@ -347,6 +376,8 @@ void GaugeBridge::SwitchPage(uint8_t page) {
   if (page >= PAGE_COUNT) return;  // 12 页 (0-11), 简表 9 / 小智 10 / 诊断 11
   // 单槽最新请求优先（策略与理由见 gauge_bridge.h pendingPage_ 处注释）：
   // 覆盖即丢弃未取走的旧请求，不排队。
+  // fix24: 语音切仪表页 = 用户要停留该页; 切小智页则解除。
+  userPageOverride_ = (page != PAGE_XIAOZHI);
   pendingPage_.store(page);
 }
 
@@ -554,7 +585,7 @@ void GaugeBridge::RegisterMcpTools() {
   auto& mcp = McpServer::GetInstance();
 
   // 车辆状态（JSON）
-  mcp.AddTool("gauge.get_status", "读取逍客仪表车辆状态：车速/转速/水温/电压/油耗/里程/故障码/当前页",
+  mcp.AddTool("gauge.get_status", "读取逍客仪表全部屏幕数据：车速/转速/水温/电压/负荷/节气门/进气温度/MAF/运行时间/点火提前/油门踏板/燃油修正/氧传感器/档位/车门/转向灯/大灯/GPS卫星数信号定位经纬度航向海拔/车内温度/油耗/里程/故障码/当前页/时间及时间源。null=无数据或已过期, 不要编造",
               PropertyList(), [this](const PropertyList& props) -> ReturnValue {
                 GaugeSnapshot s = GetSnapshot();
                 cJSON* json = cJSON_CreateObject();
@@ -605,11 +636,62 @@ void GaugeBridge::RegisterMcpTools() {
                 cJSON_AddNumberToObject(json, "drive_score", s.driveScore);
                 cJSON_AddNumberToObject(json, "accel_best_ms", s.accelBestMs);
                 cJSON_AddNumberToObject(json, "fuel_last_tank_l100km", s.fuelLastTank);
+                // fix24 全量字段: PID 有效+新鲜才给数, 否则 null
+                auto addPid=[&](const char*k,int idx,float v){
+                  if (s.linked && (s.pidValidMask&(1u<<idx))) cJSON_AddNumberToObject(json,k,v);
+                  else cJSON_AddNullToObject(json,k); };
+                addPid("load_pct",P_LOAD,s.loadPct);
+                addPid("throttle_pct",P_THROTTLE,s.throttlePct);
+                addPid("intake_temp_c",P_INTAKE_T,s.intakeTempC);
+                addPid("maf_g_s",P_MAF,s.mafGs);
+                addPid("runtime_s",P_RUNTIME,s.runtimeS);
+                addPid("timing_deg",P_TIMING,s.timingDeg);
+                addPid("pedal_pct",P_PEDAL,s.pedalPct);
+                addPid("stft_pct",P_STFT,s.stftPct);
+                addPid("ltft_pct",P_LTFT,s.ltftPct);
+                addPid("o2_b2_v",P_O2B2,s.o2b2V);
+                addPid("throttle_cmd_pct",P_THR_CMD,s.thrCmdPct);
+                if (s.gearFresh && s.gear>0) {
+                  const char* g = s.gear==1?"P":s.gear==2?"R":s.gear==3?"N":s.gear==4?"D":"L";
+                  cJSON_AddStringToObject(json,"gear",g);
+                } else cJSON_AddNullToObject(json,"gear");
+                auto addBoolFresh=[&](const char*k,bool fresh,bool v){
+                  if(fresh) cJSON_AddBoolToObject(json,k,v); else cJSON_AddNullToObject(json,k); };
+                addBoolFresh("door_fl_open",s.doorsFresh,s.doorOpen[0]);
+                addBoolFresh("door_fr_open",s.doorsFresh,s.doorOpen[1]);
+                addBoolFresh("door_rl_open",s.doorsFresh,s.doorOpen[2]);
+                addBoolFresh("door_rr_open",s.doorsFresh,s.doorOpen[3]);
+                addBoolFresh("boot_open",s.doorsFresh,s.bootOpen);
+                addBoolFresh("brake_pedal",s.doorsFresh,s.brakePedal);
+                addBoolFresh("blinker_left",s.lightsFresh,s.blinkerL);
+                addBoolFresh("blinker_right",s.lightsFresh,s.blinkerR);
+                addBoolFresh("headlight",s.lightsFresh,s.headlight);
+                cJSON_AddNumberToObject(json,"gps_sats_in_view",s.gpsSatsView);
+                cJSON_AddNumberToObject(json,"gps_sats_used",s.gpsSatsUsed);
+                cJSON_AddNumberToObject(json,"gps_snr_max",s.gpsSnrMax);
+                if (s.hasGps) {
+                  cJSON_AddNumberToObject(json,"gps_lat",s.gpsLat);
+                  cJSON_AddNumberToObject(json,"gps_lon",s.gpsLon);
+                  cJSON_AddNumberToObject(json,"gps_alt_m",s.gpsAltM);
+                } else {
+                  cJSON_AddNullToObject(json,"gps_lat");
+                  cJSON_AddNullToObject(json,"gps_lon");
+                  cJSON_AddNullToObject(json,"gps_alt_m");
+                }
+                if (s.gpsCourseValid) cJSON_AddNumberToObject(json,"gps_course_deg",s.gpsCourseDeg);
+                else cJSON_AddNullToObject(json,"gps_course_deg");
+                static const char* kPageNames[]={"公路之王","机车风","弧形","弧形新页","转速页","健康","GPS","GT3","Retro","简表","小智","系统诊断"};
+                cJSON_AddStringToObject(json,"page_name", s.page<12?kPageNames[s.page]:"未知");
+                if (s.clockValid) cJSON_AddStringToObject(json,"clock_beijing",s.clockText);
+                else cJSON_AddNullToObject(json,"clock_beijing");
+                cJSON_AddStringToObject(json,"clock_source",
+                  s.clockSource==1?"GPS":s.clockSource==2?"网络":"无");
+                cJSON_AddBoolToObject(json,"clock_calibrated",s.clockCalibrated);
                 return json;
               });
 
   // 语音查数据：读一个字段，返回格式化字符串（读不到返回 "--"）
-  mcp.AddTool("gauge.read_data", "读取一个车辆数据字段并返回中文读数；读不到返回 --",
+  mcp.AddTool("gauge.read_data", "读取一个车辆数据字段并返回中文读数；field 可选 speed/rpm/coolant/voltage/load/throttle/intake_temp/maf/runtime/timing/pedal/stft/ltft/gear/gps_sats/gps_snr/cabin_temp/inst_fuel/avg_fuel/trip_km/trip_time/odo/dtc_count；读不到返回 --",
               PropertyList({
                   Property("field", kPropertyTypeString),
               }),
@@ -661,6 +743,28 @@ void GaugeBridge::RegisterMcpTools() {
                     snprintf(buf, sizeof buf, "存码 %d 个，故障灯未亮，多为历史残留", (int)s.dtcCount);
                   else
                     snprintf(buf, sizeof buf, "存码 %d 个，故障灯状态未知", (int)s.dtcCount);
+                } else if (field=="load"||field=="throttle"||field=="intake_temp"||field=="maf"||
+                           field=="runtime"||field=="timing"||field=="pedal"||field=="stft"||field=="ltft") {
+                  int idx = field=="load"?P_LOAD:field=="throttle"?P_THROTTLE:field=="intake_temp"?P_INTAKE_T:
+                    field=="maf"?P_MAF:field=="runtime"?P_RUNTIME:field=="timing"?P_TIMING:
+                    field=="pedal"?P_PEDAL:field=="stft"?P_STFT:P_LTFT;
+                  if (!s.linked || !(s.pidValidMask&(1u<<idx))) return std::string("--");
+                  float v = field=="load"?s.loadPct:field=="throttle"?s.throttlePct:field=="intake_temp"?s.intakeTempC:
+                    field=="maf"?s.mafGs:field=="runtime"?s.runtimeS:field=="timing"?s.timingDeg:
+                    field=="pedal"?s.pedalPct:field=="stft"?s.stftPct:s.ltftPct;
+                  const char* nm = field=="load"?"负荷":field=="throttle"?"节气门":field=="intake_temp"?"进气温度":
+                    field=="maf"?"进气流量":field=="runtime"?"运行时间":field=="timing"?"点火提前角":
+                    field=="pedal"?"油门踏板":field=="stft"?"短期燃油修正":"长期燃油修正";
+                  const char* un = field=="intake_temp"?"度":field=="maf"?"克每秒":field=="runtime"?"秒":field=="timing"?"度":"%";
+                  snprintf(buf,sizeof buf,"%s %.1f %s",nm,v,un);
+                } else if (field=="gear") {
+                  if (!s.gearFresh||s.gear<=0) return std::string("--");
+                  snprintf(buf,sizeof buf,"档位 %s",s.gear==1?"P":s.gear==2?"R":s.gear==3?"N":"D");
+                } else if (field=="gps_sats") {
+                  snprintf(buf,sizeof buf,"GPS可见卫星 %d 颗, 定位用星 %d 颗, %s",
+                    s.gpsSatsView,s.gpsSatsUsed,s.hasGps?"已定位":"未定位");
+                } else if (field=="gps_snr") {
+                  snprintf(buf,sizeof buf,"GPS最强信号 %d",s.gpsSnrMax);
                 } else if (field == "cabin_temp") {
                   if (!s.hasCabinTemp) return std::string("--");
                   snprintf(buf, sizeof buf, "车内温度 %.1f 度", s.cabinTempC);
@@ -693,6 +797,7 @@ void GaugeBridge::RegisterMcpTools() {
               });
 
   // 家里状态（功能 7a，只读）：灯光开/关数、客厅温度、服务器/服务状态。
+  // 数据源是 netfetch 已取到的服务公开只读接口（自家服务接口，
   // 免鉴权、无令牌）经 SetHomeSnapshot 回填的缓存；未同步到返回 available=false。
   mcp.AddTool("gauge.home_status", "读家里状态（只读）：灯光开/关数、客厅温度、服务器/服务状态；未同步到返回未就绪",
               PropertyList(), [this](const PropertyList& props) -> ReturnValue {

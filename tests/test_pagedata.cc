@@ -156,8 +156,9 @@ int main(int argc, char** argv) {
         "health: MAP card gone");
   CHECK(!contains(vbCpp, "{\"燃油轨压\", P_RAIL_PRESS,"),
         "health: rail pressure card gone");
-  CHECK(contains(fontCjk, "{0x03BB, 12,"),
-        "lambda unit λ in CJK 12px font (U+03BB)");
+  // fix26 P1-4: λ 窄字形真宽 (12px w=8, 旧半宽格 6 裁切; 原断言认 24px w=12)
+  CHECK(contains(fontCjk, "{0x03BB, 8,"),
+        "lambda unit λ in CJK font true width (U+03BB)");
   // 档位: vbGearStr 本身不动 (恒 "--"), 但 Arc 不再调用它 (fix4 改 0x41F)。
   CHECK(contains(vbCpp, "static void vbGearStr(char* buf, size_t n) { snprintf(buf, n, \"--\"); }"),
         "vbGearStr still hardcodes -- (unchanged)");

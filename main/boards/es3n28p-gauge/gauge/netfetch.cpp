@@ -26,7 +26,7 @@
 
 static const char* TAG = "netfetch";
 
-// 默认位置 (GPS 无定位时用；缺省为北京，使用者按手册改成自己所在的城市)。
+// 北京默认位置 (默认北京; GPS 无定位时用)。
 static const double kDefaultLat = 39.90;
 static const double kDefaultLon = 116.40;
 // fix21: 家里/天气拆间隔。旧逻辑两者同绑 30 分钟一轮且家里排在天气
@@ -34,8 +34,8 @@ static const double kDefaultLon = 116.40;
 // 灯光"主因。现: 家里 60 秒一轮 (灯光会变)、失败 15 秒重试且保留上次
 // 快照不空白; 天气 30 分钟一轮、失败 5 分钟重试 (天气卡 45 分钟内算
 // 新鲜, 见 gauge_page_xiaozhi.cc)。
-static const uint32_t kHomeIntervalMs = 60UL * 1000;
-static const uint32_t kHomeRetryMs = 15UL * 1000;
+static const uint32_t kHubIntervalMs = 60UL * 1000;
+static const uint32_t kHubRetryMs = 15UL * 1000;
 static const uint32_t kWeatherIntervalMs = 30UL * 60 * 1000;
 static const uint32_t kWeatherRetryMs = 5UL * 60 * 1000;
 // fix23: 天气从未成功时 30 秒重试 (旧逻辑首次失败等 5 分钟, 车上
@@ -45,11 +45,18 @@ static const uint32_t kWeatherFirstRetryMs = 30UL * 1000;
 static volatile bool s_kick = false;
 static volatile bool s_kickWeather = false;  // fix23
 void netfetchKick() { s_kick = true; s_kickWeather = true; }  // fix23: 进小智页 kick 时天气无数据一并拉
-// 单次 GET 缓冲 (天气 JSON 约 3KB、家里 JSON, 留足余量)。
+// 家里服务监测的核心服务数 (接自家服务时按实际改)。
+static const int kHubExpectedServices = 8;
+// 单次 GET 缓冲 (天气 JSON 约 3KB、服务 JSON 约 7KB, 留足余量)。
 static const size_t kBufCap = 16384;
 
 // ---------------- HTTP GET (壁纸下载同款: esp_http_client + crt_bundle) ----------------
-// 成功返回 HTTP 状态码 (200) 且 buf 为 NUL 结尾的 body; 失败返回 -1。
+// 成功返回 HTTP 状态码 (200) 且 buf 为 NUL 结尾的完整 body; 失败返回 -1。
+// 完整性口径 (P2): 超缓冲/截断/中途断开一律失败, 调用方保留上次快照。
+// 旧逻辑三处会把残缺 body 当成功: body 超 cap 时静默截断、read 返回
+// 负数 (断开/超时) 与正常 EOF 不分、Content-Length 从不核对; 残缺
+// JSON 多数解析失败被挡下, 但截断点恰在可解析前缀时 cJSON 会把
+// 部分数据当全量, 故在传输层先判完整, 不靠解析器兜底。
 static int httpGet(const char* url, char* buf, size_t cap, int timeoutMs) {
   if (!url || !buf || cap < 2) return -1;
   esp_http_client_config_t cfg = {};
@@ -61,6 +68,7 @@ static int httpGet(const char* url, char* buf, size_t cap, int timeoutMs) {
   if (!client) return -1;
   int status = -1;
   size_t got = 0;
+  bool complete = false;
   buf[0] = 0;
   if (esp_http_client_open(client, 0) == ESP_OK) {
     if (esp_http_client_fetch_headers(client) == ESP_OK) {
@@ -74,12 +82,44 @@ static int httpGet(const char* url, char* buf, size_t cap, int timeoutMs) {
         if (ep > 0) clockGlobalOfferNet(ep, millis());
       }
       if (status == 200) {
-        while (got + 1 < cap) {
-          int n = esp_http_client_read(client, buf + got, (int)(cap - got - 1));
-          if (n <= 0) break;
-          got += (size_t)n;
+        // Content-Length 已知时先判超缓冲 (还要留 1 字节 NUL);
+        // -1 = chunked/未知, 靠读满后多探 1 字节判溢出。
+        int64_t contentLen = esp_http_client_get_content_length(client);
+        if (contentLen >= (int64_t)cap) {
+          ESP_LOGW(TAG, "body too large: %lld >= cap %u: %s",
+                   (long long)contentLen, (unsigned)cap, url);
+        } else {
+          bool readErr = false;
+          while (got + 1 < cap) {
+            int n = esp_http_client_read(client, buf + got,
+                                         (int)(cap - got - 1));
+            if (n < 0) {  // 断开/超时: 不是正常 EOF
+              readErr = true;
+              break;
+            }
+            if (n == 0) break;  // EOF
+            got += (size_t)n;
+            if (contentLen >= 0 && (int64_t)got >= contentLen) break;
+          }
+          buf[got] = 0;
+          if (readErr) {
+            ESP_LOGW(TAG, "read error after %u bytes: %s", (unsigned)got, url);
+          } else if (contentLen >= 0 && (int64_t)got != contentLen) {
+            ESP_LOGW(TAG, "truncated body: %u/%lld bytes: %s",
+                     (unsigned)got, (long long)contentLen, url);
+          } else if (contentLen < 0 && got + 1 >= cap) {
+            // 缓冲恰好读满且长度未知: 再探 1 字节, 还有数据即超缓冲。
+            char extra = 0;
+            int n = esp_http_client_read(client, &extra, 1);
+            if (n == 0) {
+              complete = got > 0;
+            } else {
+              ESP_LOGW(TAG, "body exceeds cap %u: %s", (unsigned)cap, url);
+            }
+          } else {
+            complete = got > 0;  // 空 body 不是合法 JSON, 按失败
+          }
         }
-        buf[got] = 0;
       }
     } else {
       ESP_LOGW(TAG, "fetch_headers failed: %s", url);
@@ -89,7 +129,7 @@ static int httpGet(const char* url, char* buf, size_t cap, int timeoutMs) {
     ESP_LOGW(TAG, "HTTP open failed: %s", url);
   }
   esp_http_client_cleanup(client);
-  if (status != 200) return -1;
+  if (status != 200 || !complete) return -1;
   return status;
 }
 
@@ -156,19 +196,42 @@ static const char* aqiToText(int aqi) {
 }
 
 // cJSON 取数/取串 (缺失或类型不对返回 false, 不崩)。
+// P2: 数值须有限 (1e999 之类解析成 inf 的不收); 数组元素同口径,
+// 旧逻辑直接读元素 valuedouble, 元素是 null/字符串时会编出 0。
 static bool jsonGetNum(cJSON* obj, const char* key, double* out) {
-  if (!obj || !key || !out) return false;
+  if (!cJSON_IsObject(obj) || !key || !out) return false;
   cJSON* it = cJSON_GetObjectItem(obj, key);
-  if (!cJSON_IsNumber(it)) return false;
+  if (!cJSON_IsNumber(it) || !std::isfinite(it->valuedouble)) return false;
   *out = it->valuedouble;
   return true;
 }
 static bool jsonGetStr(cJSON* obj, const char* key, const char** out) {
-  if (!obj || !key || !out) return false;
+  if (!cJSON_IsObject(obj) || !key || !out) return false;
   cJSON* it = cJSON_GetObjectItem(obj, key);
   if (!cJSON_IsString(it) || !it->valuestring) return false;
   *out = it->valuestring;
   return true;
+}
+// 数组第 idx 项取数: 非数组/越界/元素非有限数一律 false。
+static bool jsonArrayNum(cJSON* arr, int idx, double* out) {
+  if (!cJSON_IsArray(arr) || idx < 0 || !out) return false;
+  if (idx >= cJSON_GetArraySize(arr)) return false;
+  cJSON* it = cJSON_GetArrayItem(arr, idx);
+  if (!cJSON_IsNumber(it) || !std::isfinite(it->valuedouble)) return false;
+  *out = it->valuedouble;
+  return true;
+}
+// 严格解析: 根须为对象, 且 JSON 后不许拖尾巴 (require_null_terminated)。
+// cJSON_Parse 默认忽略尾部垃圾, 截断/拼接的 body 可能蒙混过关。
+static cJSON* jsonParseObject(const char* buf) {
+  const char* end = nullptr;
+  cJSON* root = cJSON_ParseWithOpts(buf, &end, 1);
+  if (!root) return nullptr;
+  if (!cJSON_IsObject(root)) {
+    cJSON_Delete(root);
+    return nullptr;
+  }
+  return root;
 }
 
 // ---------------- 天气 (Open-Meteo, 免 key) ----------------
@@ -189,49 +252,59 @@ static bool fetchWeather(double lat, double lon, const char* city, WeatherSnapsh
   }
   bool ok = false;
   if (httpGet(url, buf, kBufCap, 20000) == 200) {
-    cJSON* root = cJSON_Parse(buf);
+    cJSON* root = jsonParseObject(buf);
     if (root) {
       WeatherSnapshot w;
       double d = 0;
-      const char* s = nullptr;
       cJSON* cur = cJSON_GetObjectItem(root, "current");
       cJSON* daily = cJSON_GetObjectItem(root, "daily");
       cJSON* hourly = cJSON_GetObjectItem(root, "hourly");
-      bool hasCur = cur && jsonGetNum(cur, "temperature_2m", &d);
-      if (hasCur) {
-        w.tempC = (int)lrint(d);
-        if (jsonGetNum(cur, "relative_humidity_2m", &d)) w.humidity = (int)lrint(d);
-        if (jsonGetNum(cur, "weather_code", &d)) w.cond = wmoToCond((int)lrint(d));
-        if (jsonGetNum(cur, "wind_speed_10m", &d)) w.windLevel = kmhToBeaufort((float)d);
-        if (jsonGetNum(cur, "wind_direction_10m", &d))
-          snprintf(w.windDir, sizeof w.windDir, "%s", degToCompass((float)d));
-        const char* curTime = nullptr;
-        jsonGetStr(cur, "time", &curTime);
-        if (daily) {
-          cJSON* mx = cJSON_GetObjectItem(daily, "temperature_2m_max");
-          cJSON* mn = cJSON_GetObjectItem(daily, "temperature_2m_min");
-          cJSON* dc = cJSON_GetObjectItem(daily, "weather_code");
-          cJSON* uv = cJSON_GetObjectItem(daily, "uv_index_max");
-          if (cJSON_IsArray(mx) && cJSON_GetArraySize(mx) >= 2) {
-            w.todayHigh = (int)lrint(cJSON_GetArrayItem(mx, 0)->valuedouble);
-            w.tomorrowHigh = (int)lrint(cJSON_GetArrayItem(mx, 1)->valuedouble);
-          }
-          if (cJSON_IsArray(mn) && cJSON_GetArraySize(mn) >= 2) {
-            w.todayLow = (int)lrint(cJSON_GetArrayItem(mn, 0)->valuedouble);
-            w.tomorrowLow = (int)lrint(cJSON_GetArrayItem(mn, 1)->valuedouble);
-          }
-          if (cJSON_IsArray(dc) && cJSON_GetArraySize(dc) >= 2)
-            w.tomorrowCond = wmoToCond((int)lrint(cJSON_GetArrayItem(dc, 1)->valuedouble));
-          if (cJSON_IsArray(uv) && cJSON_GetArraySize(uv) >= 1)
-            snprintf(w.uv, sizeof w.uv, "%s", uvToText((float)cJSON_GetArrayItem(uv, 0)->valuedouble));
-          else
-            snprintf(w.uv, sizeof w.uv, "--");
-        }
+      // P2 完整性: 核心字段 (current 五项+time、daily 高低/状况两天)
+      // 缺一/类型错/数组短缺即整轮失败、保留上次快照。旧逻辑缺项时
+      // 快照默认值 0 会被当真实值覆盖上去 (如今日高低温显 0 度)。
+      // UV/逐时仍是尽力项: 取不到显 "--", 不拖垮整轮。
+      const char* curTime = nullptr;
+      double temp = 0, hum = 0, code = 0, windSpd = 0, windDirDeg = 0;
+      double mx0 = 0, mx1 = 0, mn0 = 0, mn1 = 0, dc0 = 0, dc1 = 0;
+      cJSON* mx = cJSON_IsObject(daily)
+          ? cJSON_GetObjectItem(daily, "temperature_2m_max") : nullptr;
+      cJSON* mn = cJSON_IsObject(daily)
+          ? cJSON_GetObjectItem(daily, "temperature_2m_min") : nullptr;
+      cJSON* dc = cJSON_IsObject(daily)
+          ? cJSON_GetObjectItem(daily, "weather_code") : nullptr;
+      cJSON* uv = cJSON_IsObject(daily)
+          ? cJSON_GetObjectItem(daily, "uv_index_max") : nullptr;
+      bool complete =
+          jsonGetNum(cur, "temperature_2m", &temp) &&
+          jsonGetNum(cur, "relative_humidity_2m", &hum) &&
+          jsonGetNum(cur, "weather_code", &code) &&
+          jsonGetNum(cur, "wind_speed_10m", &windSpd) &&
+          jsonGetNum(cur, "wind_direction_10m", &windDirDeg) &&
+          jsonGetStr(cur, "time", &curTime) && curTime[0] &&
+          jsonArrayNum(mx, 0, &mx0) && jsonArrayNum(mx, 1, &mx1) &&
+          jsonArrayNum(mn, 0, &mn0) && jsonArrayNum(mn, 1, &mn1) &&
+          jsonArrayNum(dc, 0, &dc0) && jsonArrayNum(dc, 1, &dc1);
+      if (complete) {
+        w.tempC = (int)lrint(temp);
+        w.humidity = (int)lrint(hum);
+        w.cond = wmoToCond((int)lrint(code));
+        w.windLevel = kmhToBeaufort((float)windSpd);
+        snprintf(w.windDir, sizeof w.windDir, "%s",
+                 degToCompass((float)windDirDeg));
+        w.todayHigh = (int)lrint(mx0);
+        w.tomorrowHigh = (int)lrint(mx1);
+        w.todayLow = (int)lrint(mn0);
+        w.tomorrowLow = (int)lrint(mn1);
+        w.tomorrowCond = wmoToCond((int)lrint(dc1));
+        if (jsonArrayNum(uv, 0, &d))
+          snprintf(w.uv, sizeof w.uv, "%s", uvToText((float)d));
+        else
+          snprintf(w.uv, sizeof w.uv, "--");
         // 逐时 4 格: [0] 现在 (当前值) + [1..3] 之后 3 小时。
         snprintf(w.hours[0].label, sizeof w.hours[0].label, "现在");
         w.hours[0].cond = w.cond;
         w.hours[0].tempC = w.tempC;
-        if (hourly && curTime) {
+        if (cJSON_IsObject(hourly)) {
           cJSON* ht = cJSON_GetObjectItem(hourly, "time");
           cJSON* htemp = cJSON_GetObjectItem(hourly, "temperature_2m");
           cJSON* hcode = cJSON_GetObjectItem(hourly, "weather_code");
@@ -246,7 +319,11 @@ static bool fetchWeather(double lat, double lon, const char* city, WeatherSnapsh
           }
           for (int k = 1; k <= 3; k++) {
             int idx = (nextIdx >= 0) ? nextIdx + k - 1 : -1;
-            if (idx >= 0 && idx < n && cJSON_IsArray(htemp) && cJSON_IsArray(hcode)) {
+            // P2: htemp/hcode 可能比 ht 短或元素非数, 旧逻辑只查
+            // idx<n 就解引用 GetArrayItem, 短数组会空指针崩。
+            double hTemp = 0, hCode = 0;
+            if (idx >= 0 && idx < n && jsonArrayNum(htemp, idx, &hTemp) &&
+                jsonArrayNum(hcode, idx, &hCode)) {
               cJSON* t = cJSON_GetArrayItem(ht, idx);
               if (cJSON_IsString(t) && t->valuestring && strlen(t->valuestring) >= 13) {
                 char hh[3] = {t->valuestring[11], t->valuestring[12], 0};
@@ -254,8 +331,8 @@ static bool fetchWeather(double lat, double lon, const char* city, WeatherSnapsh
               } else {
                 snprintf(w.hours[k].label, sizeof w.hours[k].label, "--时");
               }
-              w.hours[k].tempC = (int)lrint(cJSON_GetArrayItem(htemp, idx)->valuedouble);
-              w.hours[k].cond = wmoToCond((int)lrint(cJSON_GetArrayItem(hcode, idx)->valuedouble));
+              w.hours[k].tempC = (int)lrint(hTemp);
+              w.hours[k].cond = wmoToCond((int)lrint(hCode));
             } else {
               // 逐时取不到: 该格显 "--", 不编数。
               snprintf(w.hours[k].label, sizeof w.hours[k].label, "--时");
@@ -276,7 +353,7 @@ static bool fetchWeather(double lat, double lon, const char* city, WeatherSnapsh
         *out = w;
         ok = true;
       } else {
-        ESP_LOGW(TAG, "weather JSON missing current.temperature_2m");
+        ESP_LOGW(TAG, "weather JSON incomplete/invalid, keep last snapshot");
       }
       cJSON_Delete(root);
     } else {
@@ -298,7 +375,7 @@ static void fetchAir(double lat, double lon, WeatherSnapshot* w) {
   char* buf = (char*)heap_caps_malloc(kBufCap, MALLOC_CAP_SPIRAM);
   if (!buf) return;
   if (httpGet(url, buf, kBufCap, 15000) == 200) {
-    cJSON* root = cJSON_Parse(buf);
+    cJSON* root = jsonParseObject(buf);
     if (root) {
       cJSON* cur = cJSON_GetObjectItem(root, "current");
       double d = 0;
@@ -321,7 +398,7 @@ static void fetchCity(double lat, double lon, char* city, size_t n) {
   char* buf = (char*)heap_caps_malloc(kBufCap, MALLOC_CAP_SPIRAM);
   if (!buf) return;
   if (httpGet(url, buf, kBufCap, 10000) == 200) {
-    cJSON* root = cJSON_Parse(buf);
+    cJSON* root = jsonParseObject(buf);
     if (root) {
       const char* s = nullptr;
       if (jsonGetStr(root, "city", &s) && s && s[0]) snprintf(city, n, "%s", s);
@@ -333,10 +410,9 @@ static void fetchCity(double lat, double lon, char* city, size_t n) {
 
 // ---------------- 家里 (公开版默认未配置) ----------------
 // 公开版本不连任何私人服务, 家里卡显示「未配置」。想接自己的服务时,
-// 在 fetchHome 里取数填 HomeSnapshot 并返回 true (字段见
-// gauge_page_xiaozhi.h); 失败返回 false 时保留上次快照、不空白。
-// 刷新节奏: 60 秒一轮, 失败 15 秒重试, 进小智页 netfetchKick() 立即拉。
-static bool fetchHome(HomeSnapshot* out) {
+// 在 fetchHub 里取数填 HomeSnapshot 并返回 true (字段见
+// gauge_page_xiaozhi.h 的 HomeSnapshot); 失败返回 false 保留上次快照。
+static bool fetchHub(HomeSnapshot* out) {
   (void)out;
   return false;  // 未配置
 }
@@ -346,7 +422,7 @@ static void netfetchTask(void* arg) {
   (void)arg;
   uint32_t nextWeatherMs = 0;      // 0 = 立即到期 (首轮)
   bool weatherEverOk = false;      // fix23: 天气是否成功过 (重试间隔/kick 门控)
-  uint32_t lastHomeAttemptMs = 0;   // fix21: kick 限流 (10 秒内刚拉过忽略)
+  uint32_t lastHubAttemptMs = 0;   // fix21: kick 限流 (10 秒内刚拉过忽略)
   for (;;) {
     // 等在线 (小智已连服务器才有网; 离线时不取、不重试刷屏)。
     // fix21: 离线期间不碰快照, 家里卡保留上次值; kick 请求保留,
@@ -378,20 +454,20 @@ static void netfetchTask(void* arg) {
     // 在线会话: 家里 60 秒一轮 (失败 15 秒重试), 天气到期才取且排在
     // 家里之后 (旧逻辑天气排前面, 最坏堵家里 45 秒)。
     while (GaugeBridge::GetInstance().IsOnline()) {
-      lastHomeAttemptMs = millis();
+      lastHubAttemptMs = millis();
       HomeSnapshot h;
-      uint32_t homeDelayMs;
-      if (fetchHome(&h)) {
+      uint32_t hubDelayMs;
+      if (fetchHub(&h)) {
         xiaozhiPageSetHome(h);
         GaugeBridge::GetInstance().SetHomeSnapshot(h);  // 二期 A 组：回填给 gauge.home_status 工具读
-        ESP_LOGI(TAG, "home ok: lights %d/%d services %d/%d",
+        ESP_LOGI(TAG, "hub ok: lights %d/%d hub %d/%d",
                  h.lightsOn, h.lightsOff, h.hubOk, h.hubTotal);
-        homeDelayMs = kHomeIntervalMs;
+        hubDelayMs = kHubIntervalMs;
       } else {
         // fix21: 失败保留上次快照 (页面+桥都不覆盖), 不空白; 15 秒重试。
         // 从未成功过时快照保持初始 offline, 页面显 --。
-        ESP_LOGD(TAG, "home not configured or fetch failed, keep last snapshot");
-        homeDelayMs = kHomeIntervalMs;  // 未配置时不密重试; 接了服务可改回 kHomeRetryMs
+        ESP_LOGW(TAG, "hub fetch failed, keep last snapshot, retry 15s");
+        hubDelayMs = kHubRetryMs;
       }
       s_kick = false;  // 本轮已拉, 消费 kick (取数期间新到的 kick 同样已覆盖)
 
@@ -427,12 +503,12 @@ static void netfetchTask(void* arg) {
 
       // 等下一轮家里取数 (1 秒一段): 离线早醒回外层等恢复; 进小智页
       // kick 早醒立即重拉 (距上次尝试 <10 秒则忽略, 防切页刷接口)。
-      for (uint32_t waited = 0; waited < homeDelayMs; waited += 1000) {
+      for (uint32_t waited = 0; waited < hubDelayMs; waited += 1000) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         if (!GaugeBridge::GetInstance().IsOnline()) break;
         if (s_kick) {
           s_kick = false;
-          if ((uint32_t)(millis() - lastHomeAttemptMs) >= 10000) break;
+          if ((uint32_t)(millis() - lastHubAttemptMs) >= 10000) break;
         }
       }
     }

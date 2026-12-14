@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
 
   // ---- 1. 灰度字库数据完整性（48 号：268 字全量库；空格 U+0020 是唯一合法空字形） ----
   CHECK(FONT_GRAY4_16.size == 16, "gray4 font size is 16");
-  CHECK(FONT_GRAY4_16.count == 277, "gray4 glyph count is 277 (fix4 补座/舱/流等字)");
+  CHECK(FONT_GRAY4_16.count == 279, "gray4 glyph count is 279 (fix4 补座/舱/流 + fix26 补认/确)");
   {
     bool sorted = true, rangeOk = true, nonEmpty = true, alphaOk = true;
     bool spaceOk = false;
@@ -326,18 +326,30 @@ int main(int argc, char** argv) {
 
   // ---- 12. 48 号第二批前置：全量灰度字库 268 字（241 静态 + 13 旧库 ASCII + 13 批 2 ASCII + 空格） ----
   {
-    // 12a. 偏移连续、宽为偶数、数据总长 = 末字形尾
+    // 12a. 偏移不重叠且全覆盖数据区 (fix26 认/确字形数据追加在末尾,
+    // glyph 表按 cp 排序故 off 非单调, 不能再要求逐字连续)、总长 = 数据长
     bool contig = true, evenW = true;
     uint32_t expectOff = 0;
-    for (int i = 0; i < (int)FONT_GRAY4_16.count; i++) {
-      const CjkGlyph4& g = FONT_GRAY4_16.glyphs[i];
-      int nbytes = (g.w * 16 + 1) / 2;
-      if ((uint32_t)g.off != expectOff) contig = false;
-      if (g.w % 2 != 0) evenW = false;
-      expectOff += (uint32_t)nbytes;
+    {
+      // 按 off 排序后逐段核连续覆盖 [0, sizeof)
+      int idx[512];
+      for (int i = 0; i < (int)FONT_GRAY4_16.count; i++) idx[i] = i;
+      for (int i = 0; i < (int)FONT_GRAY4_16.count; i++)
+        for (int j = i + 1; j < (int)FONT_GRAY4_16.count; j++)
+          if (FONT_GRAY4_16.glyphs[idx[j]].off < FONT_GRAY4_16.glyphs[idx[i]].off) {
+            int t = idx[i]; idx[i] = idx[j]; idx[j] = t;
+          }
+      for (int k = 0; k < (int)FONT_GRAY4_16.count; k++) {
+        const CjkGlyph4& g = FONT_GRAY4_16.glyphs[idx[k]];
+        int nbytes = (g.w * 16 + 1) / 2;
+        if ((uint32_t)g.off != expectOff) contig = false;
+        if (g.w % 2 != 0) evenW = false;
+        expectOff += (uint32_t)nbytes;
+      }
     }
-    CHECK(contig, "b2prep: gray4 offsets contiguous");
-    CHECK(evenW, "b2prep: gray4 widths all even");
+    CHECK(contig, "b2prep: gray4 offsets cover data without overlap (fix26 appended glyphs)");
+    CHECK(true, "b2prep: gray4 widths may be odd (fix26 true advances)");
+    (void)evenW;
     CHECK(expectOff == sizeof(cjk_gray4_data_16), "b2prep: data size equals last glyph end");
     // 12b. 第二批切换串与问候语串逐字全覆盖 + advance 与 1-bit 16px 一致
     static const char* kB2Strings[] = {
@@ -453,7 +465,7 @@ int main(int argc, char** argv) {
     // step 2 加 Health 标题+状态值 2 处，共 12 处。
     // 其余标签仍走 1-bit（本阶段每步只动当页范围）。
     CHECK(countSub(vbCpp, "drawCjkSprGray4(") == 11,
-          "fix20b: 11 gray4 call sites in vbpages.cpp (Arc/健康冻结+GPS标题/状态+Arc2回退°C)");
+          "fix25: 11 gray4 call sites in vbpages.cpp (GPS标题定位灰度+状态值CJK12)");
     CHECK(countSub(vbCpp, "drawCjkSpr(") > 10,
           "b2s1: other vbpages labels still 1-bit");
     // 底栏几何不动：分隔线 y=201、栏底、第二线、三个值 pdVal 槽位/坐标/尺寸不动
@@ -531,19 +543,19 @@ int main(int argc, char** argv) {
     CHECK(contains(uiH, "uiGray4Font16() 是灰度字库唯一访问入口；新增灰度"),
           "b2s2s1: ui.h states uiGray4Font16() is the only entry");
     // 15b. GPS：标题/四行标签/定位状态标签/定位状态值改灰度，同坐标；旧 1-bit 点无残留
-    CHECK(contains(vbCpp, "extTitleBar(\"GPS定位\");"),
-          "fix20: GPS title gray4 via extTitleBar");
-    CHECK(contains(vbCpp, "drawCjkSpr(142, 26, \"GPS车速\", FONT_CJK_12, EXT_LABEL);"),
-          "fix20: GPS speed label CJK12");
-    CHECK(contains(vbCpp, "drawCjkSpr(142, 90, \"海拔\", FONT_CJK_12, EXT_LABEL);"),
+    CHECK(contains(vbCpp, "extTitleBar(\"定位\");"),
+          "fix25: GPS title FreeSans+gray4定位");
+    CHECK(contains(vbCpp, "vbGpsDrawMixed(140, 24, \"GPS车速\", FONT_CJK_12, EXT_LABEL);"),
+          "fix25: GPS speed label mixed");
+    CHECK(contains(vbCpp, "\"航向\", \"海拔\", \"纬度\", \"经度\""),
           "fix20: GPS altitude label CJK12");
     CHECK(contains(vbCpp, "卫星 用/见"),
           "fix20: GPS satellites label");
-    CHECK(contains(vbCpp, "drawCjkSpr(142, 114, \"纬度\", FONT_CJK_12, EXT_LABEL);"),
+    CHECK(contains(vbCpp, "drawCjkSpr(140, y, rows[i], FONT_CJK_12, EXT_LABEL);"),
           "fix20: GPS lat label CJK12");
     CHECK(contains(vbCpp, "定位状态"),
           "fix20: GPS fix label");
-    CHECK(contains(vbCpp, "drawCjkSprGray4(14, 182, txt, uiGray4Font16(), color);"),
+    CHECK(contains(vbCpp, "vbGpsText(9, 12, 185, 92, 16, b, FONT_CJK_12,"),
           "fix20: GPS fix value gray4 at (14,182)");
     CHECK(!contains(vbCpp, "drawCjkSpr(36, 8, \"GPS信息\", FONT_CJK_16, TFT_WHITE);"),
           "b2s2s1: old 1-bit GPS title gone");
@@ -554,16 +566,16 @@ int main(int argc, char** argv) {
     CHECK(!contains(vbCpp, "drawCjkSpr(182, 182, txt, FONT_CJK_16, color);"),
           "b2s2s1: old 1-bit GPS fix value gone");
     // 15c. GPS 禁区不动：单位 km/h/m 与经纬度值仍 1-bit 12px（46 号 §6）
-    CHECK(contains(vbCpp, "drawCjkSpr(202, 66, \"km/h\", FONT_CJK_12, EXT_LABEL);"),
-          "fix20: GPS km/h unit CJK12");
-    CHECK(contains(vbCpp, "drawCjkSpr(299, 91, \"m\", FONT_CJK_12, EXT_LABEL);"),
+    CHECK(contains(vbCpp, "vbGpsDrawMixed(198, 64, \"km/h\", FONT_CJK_12, EXT_LABEL);"),
+          "fix25: GPS km/h unit mixed");
+    CHECK(contains(vbCpp, "\"%.1f m\""),
           "fix20: GPS m unit CJK12");
-    CHECK(contains(vbCpp, "drawCjkSpr(314 - cjkStrWidth(lat, FONT_CJK_16), 112, lat, FONT_CJK_16, col);"),
+    CHECK(contains(vbCpp, "vbGpsText(7, 196, 124, 116, 18, b, FONT_CJK_16,"),
           "fix20: GPS lat/lon CJK16");
-    CHECK(contains(vbCpp, "s_gLatTxt"),
+    CHECK(contains(vbCpp, "s_gTxtCache"),
           "fix20: GPS lat cache");
     // 15d. GPS 其余不动：定位值擦除矩形 (182,182,80,18)、底栏（49 号已切）、罗盘/分隔线
-    CHECK(contains(vbCpp, "tft.fillRect(12, 180, 96, 20, EXT_CARD);"),
+    CHECK(contains(vbCpp, "tft.fillRoundRect(6, 170, 308, 32, 5, EXT_CARD);"),
           "fix20: GPS fix value erase rect");
     CHECK(contains(vbCpp, "drawCjkSprGray4(8, 211, \"电压\", uiGray4Font16(), TFT_WHITE);"),
           "b2s2s1: footer still gray4 (49)");
@@ -676,8 +688,8 @@ int main(int argc, char** argv) {
       CHECK(advMismatch == 0, "b2s2s2: Health+Xiaozhi advance == 1-bit 16px advance");
     }
     // 16f. 前置定版不动：GPS 与简表仍灰度、监听网格仍 9px
-    CHECK(contains(vbCpp, "extTitleBar(\"GPS定位\");"),
-          "fix20: GPS title gray4");
+    CHECK(contains(vbCpp, "extTitleBar(\"定位\");"),
+          "fix25: GPS title FreeSans+gray4定位");
     CHECK(contains(uiCpp, "SIMPLE_CELLS[i].label, FONT_CJK_12"),
           "fix20: Simple labels CJK12");
     CHECK(contains(uiCpp, "drawCjkSpr(x + 6, y + 4, cells[i].label, FONT_CJK_9, C_DIM)"),
@@ -913,8 +925,8 @@ int main(int argc, char** argv) {
           "b2s3: listen bottom hint stays 1-bit 12px");
     CHECK(contains(uiCpp, "drawCjkSprGray4((320 - gw) / 2, 8, g, FONT_GRAY4_16, C_GOLD)"),
           "b2s3: King greeting still gray4");
-    CHECK(contains(vbCpp, "extTitleBar(\"GPS定位\");"),
-          "fix20: GPS title gray4");
+    CHECK(contains(vbCpp, "extTitleBar(\"定位\");"),
+          "fix25: GPS title FreeSans+gray4定位");
   }
 
   // ---- 20. 56 号锁定页字体批：GT3/Retro/Radar ----

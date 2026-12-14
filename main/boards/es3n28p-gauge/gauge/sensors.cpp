@@ -7,10 +7,12 @@
 #include "sensors.h"
 #include <driver/gpio.h>
 #include <math.h>
+#include "config.h"  // 引脚唯一出处 (板级 config.h)
 
-#define GPS_RX_PIN 44  // GPIO44 = RX0（MCU 收，GPS TX 接这里）
-#define GPS_TX_PIN 43  // GPIO43 = TX0（MCU 发，GPS RX 接这里）
-#define DS_PIN 2
+// 本地名保留 (调用点/主机测试认这组名字), 数值只认 config.h。
+#define GPS_RX_PIN GPS_UART_RX_PIN  // GPIO44 = RX0（MCU 收，GPS TX 接这里）
+#define GPS_TX_PIN GPS_UART_TX_PIN  // GPIO43 = TX0（MCU 发，GPS RX 接这里）
+#define DS_PIN DS18B20_PIN          // GPIO2
 
 TrackPt* g_track = nullptr;
 uint16_t g_trackN = 0;
@@ -57,14 +59,44 @@ bool gpsRawForwardActive(void) {
 
 uint32_t gpsLastFixMs(void) { return s_lastGpsFixMs; }
 
-void gpsBegin() {
+// P1-01 追加 (休眠亏电): CASIC PCAS 命令句发送 (校验和为 $ 与 *
+// 之间全部字符异或)。只发待机/唤醒两句, 不改选句/星座/波特率
+// 等配置, 不写 Flash ($PCAS00 不发), 断电即回出厂默认输出。
+static void gpsSendPcas(const char* body) {
+  uint8_t cs = 0;
+  for (const char* p = body; *p; p++) cs ^= (uint8_t)*p;
+  char buf[40]; snprintf(buf, sizeof buf, "$%s*%02X\r\n", body, cs); Serial0.print(buf);
+}
+
+// 睡前待机: $PCAS12,65535*1E。CASIC 协议规范 CAS12 为接收机
+// 待机控制 (参数为待机秒数, 最大 65535, 到期自动开机); 同系列
+// ATGM336H-6N 有实测待机/任意命令唤醒记录。本机模块 (6N-31)
+// 待机是否生效、待机电流均未实测, 不宣称已达手册 <10uA。
+// 65535 秒约 18.2 小时: 正常休眠每 30 分钟定时唤醒再睡时会
+// 重发续期; 若板子长期断电/禁用休眠, 到期模块自行恢复输出,
+// 不会永久睡死。待机跨 ESP deep sleep 保持 (GPS 3.3V 常供,
+// ESP 睡眠不断该电源), 故每次正常开机必须发唤醒句 (gpsWake),
+// 静默核查期间则保持待机不唤醒。
+void gpsStandby() {
+  gpsSendPcas("PCAS12,65535");
+  delay(50);  // 9600 下整句约 17ms, 留余量确保发完再睡
+}
+
+// 唤醒: $PCAS06,0*1B (查询软硬件信息, 无副作用)。待机中的
+// 模块收到任意命令即唤醒; 未待机时只是多一条查询应答, 解析器
+// 对未知句直接忽略, 不影响 NMEA 输出配置。不用 $PCAS10,0 热
+// 启动唤醒: 那会重启接收机, 模块本在跟踪时白丢一轮。
+void gpsWake() { gpsSendPcas("PCAS06,0"); }
+
+void gpsBegin(bool wakeModule) {
   Serial0.begin(9600, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   delay(50);
   // fix15: 删除原 $PMTK220,1000 配置句。PMTK 是 MediaTek 协议, ATGM336H 是
   // 中科微 CASIC (配置为 PCAS 系列), 该句一直被模块忽略; 模块出厂默认即
   // 1Hz GPS+北斗输出, 9600 下全语句组约 590 B/s 在容量内, 无需配置。
-  // PCAS 具体选句/星座命令未在本模块实测核对, 拿不准不发新配置命令,
-  // 避免改坏现有 NMEA 输出 (见 gps-diag-20261211.md)。
+  // PCAS 选句/星座命令仍不发 (未实测核对); P1-01 只加待机/唤醒
+  // 两句 (见上), 唤醒句每次正常开机发, 解上次休眠的待机。
+  if (wakeModule) gpsWake();
 }
 
 static double nmeaDeg(const char* s) {
@@ -97,6 +129,11 @@ struct GsvTalker {
   uint8_t total = 0;       // 该星座可见总数 (字段 3)
   uint8_t snrCycle = 0;    // 本组累积最强 SNR
   uint8_t snrMax = 0;      // 已发布最强 SNR (组末更新)
+  // fix25: 每星 SNR (组内累积、组末发布, 与 snrMax 同口径防组内跳动)
+  uint8_t snrCycleList[32] = {0};
+  uint8_t snrCycleN = 0;
+  uint8_t snrList[32] = {0};
+  uint8_t snrN = 0;
   uint32_t lastMs = 0;
   bool used = false;
 };
@@ -105,19 +142,64 @@ static void gpsPublishGsv() {
   uint32_t now = millis();
   int sum = 0;
   uint8_t snr = 0;
+  int viewGps = 0, viewBds = 0;
+  uint8_t bars[8] = {0};
+  uint8_t barN = 0;
   for (auto& t : s_gsv) {
     if (!t.used || (uint32_t)(now - t.lastMs) > 3000) continue;
     sum += t.total;
     if (t.snrMax > snr) snr = t.snrMax;
+    if (t.id[0] == 'G' && t.id[1] == 'P') viewGps += t.total;
+    if ((t.id[0] == 'G' && t.id[1] == 'B') ||
+        (t.id[0] == 'B' && t.id[1] == 'D')) viewBds += t.total;
+    for (int i = 0; i < t.snrN; i++) {
+      uint8_t v = t.snrList[i];
+      if (v == 0) continue;
+      // 插入降序前 8
+      int pos = barN < 8 ? barN : 7;
+      if (barN == 8 && v <= bars[7]) continue;
+      while (pos > 0 && bars[pos - 1] < v) {
+        if (pos < 8) bars[pos] = bars[pos - 1];
+        pos--;
+      }
+      bars[pos] = v;
+      if (barN < 8) barN++;
+    }
   }
   if (sum > 99) sum = 99;
   g_vd.gpsSatsInView = (uint8_t)sum;
   g_vd.gpsSnrMax = snr;
+  g_vd.gpsViewGps = (uint8_t)(viewGps > 99 ? 99 : viewGps);
+  g_vd.gpsViewBds = (uint8_t)(viewBds > 99 ? 99 : viewBds);
+  memcpy(g_vd.gpsSnrBars, bars, sizeof bars);
+  g_vd.gpsSnrBarN = barN;
 }
 static void gpsClearGsv() {
   for (auto& t : s_gsv) t = GsvTalker();
   g_vd.gpsSatsInView = 0;
   g_vd.gpsSnrMax = 0;
+  g_vd.gpsViewGps = 0;
+  g_vd.gpsViewBds = 0;
+  memset(g_vd.gpsSnrBars, 0, sizeof g_vd.gpsSnrBars);
+  g_vd.gpsSnrBarN = 0;
+}
+// fix25: GSA/HDOP 新鲜度 (句停发 >5 秒清 valid, 不留旧值冒充当前)
+static uint32_t s_gsaLastMs = 0;
+static uint32_t s_hdopLastMs = 0;
+static uint32_t s_usedGpsMs = 0;
+static uint32_t s_usedBdsMs = 0;
+static void gpsClearFixMeta() {
+  g_vd.gpsHdop = 0;
+  g_vd.gpsHdopValid = false;
+  g_vd.gpsFixType = 0;
+  g_vd.gpsFixTypeValid = false;
+  g_vd.gpsUsedGps = 0;
+  g_vd.gpsUsedBds = 0;
+  g_vd.gpsUsedConstValid = false;
+  s_gsaLastMs = 0;
+  s_hdopLastMs = 0;
+  s_usedGpsMs = 0;
+  s_usedBdsMs = 0;
 }
 
 // GPS-1: 失定位/超时时同步清除 GPS 残留字段 (速度/坐标/卫星/海拔/
@@ -135,6 +217,7 @@ static void gpsClearStale() {
   g_vd.gpsAlt = 0;
   g_vd.gpsCourse = 0;        // V-B: 丢星同步清航向 (不得留旧方向)
   g_vd.gpsCourseValid = false;
+  gpsClearFixMeta();         // fix25: HDOP/2D3D/分星座用星同步清
 }
 
 // GPS-FIX 2026-12-08: 无定位时只清位置类字段 (不碰时间/卫星/海拔)。
@@ -260,6 +343,24 @@ static void parseGga(const char* line) {
   // 新口径: GGA 只刷新 sats/alt; fix 只由 RMC-A 置真、RMC-V 与 5 秒超时清零。
   if (splitField(line, 7, f, sizeof(f)) && f[0]) g_vd.gpsSats = atoi(f);
   if (splitField(line, 9, f, sizeof(f)) && f[0]) g_vd.gpsAlt = atof(f);
+  // fix25: HDOP (字段 8)。只在定位质量 >0 且数值合理时有效;
+  // 无定位时模块常给 99.99, 不得当精度显示。
+  {
+    int quality = 0;
+    if (splitField(line, 6, f, sizeof(f)) && f[0]) quality = atoi(f);
+    float hdop = 0;
+    bool hasHdop = splitField(line, 8, f, sizeof(f)) && f[0];
+    if (hasHdop) hdop = atof(f);
+    if (quality > 0 && hasHdop && hdop > 0.0f && hdop < 50.0f) {
+      g_vd.gpsHdop = hdop;
+      g_vd.gpsHdopValid = true;
+      s_hdopLastMs = millis();
+    } else {
+      g_vd.gpsHdop = 0;
+      g_vd.gpsHdopValid = false;
+      s_hdopLastMs = 0;
+    }
+  }
   // GPS-FIX 2026-12-08: 任何校验通过的 GGA 句都刷新 gpsLastMs (数据在流)。
   // 旧代码只在质量>0 时刷新, 室内无定位时 5 秒超时持续触发, 刚解析到的
   // 卫星数立刻被 gpsClearStale() 清掉, GPS 页永远全 --。
@@ -267,6 +368,57 @@ static void parseGga(const char* line) {
   // gpsLastMs (5 秒丢星超时用), 不再刷新 s_lastGpsFixMs; 否则 RMC 丢失、
   // GGA 独活时 main.cpp 会误判定位有效而停掉 OBD 积分, 里程丢数。
   g_vd.gpsLastMs = millis();
+}
+
+// fix25: GSA 解析 (2D/3D + 分星座用星)。字段 2=定位类型 (1/2/3),
+// 字段 3..14=用星 PRN, 字段 18=系统 ID (NMEA 4.1: 1=GPS 4=北斗)。
+// talker GP=GPS、GB/BD=北斗; GN 混合句优先按系统 ID, 无系统 ID 时
+// 按 PRN 段分 (1..32 GPS、201..237 北斗), 分不清的不计数不猜。
+// 多句 (GP/GB 分开) 各更新各星座, 5 秒未刷新清零 (gpsTask)。
+static void parseGsa(const char* line) {
+  char f[16];
+  int type = 0;
+  if (splitField(line, 2, f, sizeof(f)) && f[0]) type = atoi(f);
+  if (type >= 1 && type <= 3) {
+    // 多句时取最高类型 (一星座 3D 即整体 3D); 同秒内后句 1 不拉低,
+    // 靠 5 秒超时与 RMC 定位结论兜底, 显示层只在 gpsFix 时显 2D/3D。
+    if (!g_vd.gpsFixTypeValid || type > g_vd.gpsFixType ||
+        (uint32_t)(millis() - s_gsaLastMs) > 1500)
+      g_vd.gpsFixType = (uint8_t)type;
+    g_vd.gpsFixTypeValid = true;
+    s_gsaLastMs = millis();
+  }
+  int sysId = 0;
+  if (splitField(line, 18, f, sizeof(f)) && f[0]) sysId = atoi(f);
+  bool isGpsTalker = (line[1] == 'G' && line[2] == 'P');
+  bool isBdsTalker = (line[1] == 'G' && line[2] == 'B') ||
+                     (line[1] == 'B' && line[2] == 'D');
+  bool isGn = (line[1] == 'G' && line[2] == 'N');
+  int cntGps = 0, cntBds = 0;
+  for (int i = 3; i <= 14; i++) {
+    if (!splitField(line, i, f, sizeof(f)) || !f[0]) continue;
+    int prn = atoi(f);
+    if (prn <= 0) continue;
+    if (isGpsTalker || sysId == 1) cntGps++;
+    else if (isBdsTalker || sysId == 4) cntBds++;
+    else if (isGn) {
+      if (prn >= 1 && prn <= 32) cntGps++;
+      else if (prn >= 201 && prn <= 237) cntBds++;
+    }
+    // GL/GA 等其他星座: 只更新定位类型, 不进 GPS/北斗计数
+  }
+  uint32_t now = millis();
+  if (isGpsTalker || sysId == 1 || isGn) {
+    g_vd.gpsUsedGps = (uint8_t)cntGps;
+    s_usedGpsMs = now;
+  }
+  if (isBdsTalker || sysId == 4 || isGn) {
+    g_vd.gpsUsedBds = (uint8_t)cntBds;
+    s_usedBdsMs = now;
+  }
+  if (isGpsTalker || isBdsTalker || isGn || sysId == 1 || sysId == 4)
+    g_vd.gpsUsedConstValid = true;
+  g_vd.gpsLastMs = now;
 }
 
 // GPS-FIX 2026-12-08: GSV 卫星视图解析 (旧代码完全不解析 GSV)。
@@ -299,14 +451,23 @@ static void parseGsv(const char* line) {
       int n = atoi(f);
       if (n >= 0 && n <= 99) slot->total = (uint8_t)n;
     }
-    if (msgNum <= 1) slot->snrCycle = 0;  // 新一组开始, 重新累积
+    if (msgNum <= 1) {  // 新一组开始, 重新累积
+      slot->snrCycle = 0;
+      slot->snrCycleN = 0;
+    }
     for (int k = 0; k < 4; k++) {
       if (splitField(line, 7 + k * 4, f, sizeof(f)) && f[0]) {
         int s = atoi(f);
         if (s > slot->snrCycle && s <= 99) slot->snrCycle = (uint8_t)s;
+        if (s > 0 && s <= 99 && slot->snrCycleN < 32)
+          slot->snrCycleList[slot->snrCycleN++] = (uint8_t)s;
       }
     }
-    if (msgNum >= totalMsgs) slot->snrMax = slot->snrCycle;  // 组末发布
+    if (msgNum >= totalMsgs) {  // 组末发布
+      slot->snrMax = slot->snrCycle;
+      memcpy(slot->snrList, slot->snrCycleList, sizeof slot->snrList);
+      slot->snrN = slot->snrCycleN;
+    }
     slot->lastMs = millis();
     gpsPublishGsv();
   }
@@ -385,6 +546,8 @@ void gpsTask() {
           parseGga(s_nmea);
         else if (s_nmea[0] == '$' && strncmp(s_nmea + 3, "GSV", 3) == 0)
           parseGsv(s_nmea);  // GPS-FIX: 任意 talker 的 GSV (GP/GN/GB/GL/GA)
+        else if (s_nmea[0] == '$' && strncmp(s_nmea + 3, "GSA", 3) == 0)
+          parseGsa(s_nmea);  // fix25: 任意 talker 的 GSA (2D/3D + 分星座用星)
         // 里程累计 + 轨迹点 (有定位且移动严格大于 5m 才累计, 最多 5 秒一个点)
         // P1-35: 监听模式不累计 GPS 里程/轨迹 (OBD 值冻结, 监听期里程不属本趟)
         if (g_mode != MODE_CAN_LISTEN && g_vd.gpsFix && g_vd.gpsLat != 0) {
@@ -442,6 +605,25 @@ void gpsTask() {
   // B3 2026-12-05 数据审计修: 5 秒超时丢星时同时清 gpsTimeValid (原只清 gpsFix, 时间会永久冻结在旧值)
   // GPS-1: 超时同步清全部残留字段 (与 RMC-V 同款 gpsClearStale)。
   if (millis() - g_vd.gpsLastMs > 5000) { gpsClearStale(); }
+  // fix25: GSA/HDOP 单句停发 >5 秒清 valid (其他句还在流时也不留旧值)
+  {
+    uint32_t nowMs = millis();
+    if (g_vd.gpsFixTypeValid && (uint32_t)(nowMs - s_gsaLastMs) > 5000) {
+      g_vd.gpsFixType = 0;
+      g_vd.gpsFixTypeValid = false;
+    }
+    if (g_vd.gpsHdopValid && (uint32_t)(nowMs - s_hdopLastMs) > 5000) {
+      g_vd.gpsHdop = 0;
+      g_vd.gpsHdopValid = false;
+    }
+    bool usedGpsFresh = s_usedGpsMs != 0 &&
+                        (uint32_t)(nowMs - s_usedGpsMs) <= 5000;
+    bool usedBdsFresh = s_usedBdsMs != 0 &&
+                        (uint32_t)(nowMs - s_usedBdsMs) <= 5000;
+    if (!usedGpsFresh) g_vd.gpsUsedGps = 0;
+    if (!usedBdsFresh) g_vd.gpsUsedBds = 0;
+    if (!usedGpsFresh && !usedBdsFresh) g_vd.gpsUsedConstValid = false;
+  }
   // R2 里程锚点失效 (审查③⑥): 定位流 (RMC 带经纬度) 静默超过 2.5 秒即判锚点
   // 过期, 恢复后的第一笔定位只建基准, 不计失效期间的坐标跳跃 (隧道/丢星/
   // RMC-V/GGA 独活/空经纬度 RMC 后恢复, 均走同一路径)。

@@ -5,7 +5,9 @@
 #pragma once
 #include "data.h"
 
-void gpsBegin();     // Serial0 9600, 模块默认 1Hz 输出 (fix15 删无效 PMTK 句, 见 sensors.cpp)
+void gpsBegin(bool wakeModule = true);  // Serial0 9600, 模块默认 1Hz 输出 (fix15 删无效 PMTK 句, 见 sensors.cpp); wakeModule=false 时不发唤醒句 (静默核查保持待机)
+void gpsStandby();   // 睡前发 $PCAS12,65535 待机 (约 18 小时, 每次进休眠续期)
+void gpsWake();      // 发 $PCAS06,0 查询句唤醒待机中的模块 (任意命令可唤醒)
 void gpsTask();      // 读串口行并解析 RMC/GGA/GSV, 更新 g_vd + 里程累计
 uint32_t gpsLastFixMs(void);  // P1-42: 最后一次有效定位更新时间 (millis), 供 main.cpp 里程积分用;
                               // 与 g_vd.gpsLastMs (超时丢星判定) 不同, 不要混淆

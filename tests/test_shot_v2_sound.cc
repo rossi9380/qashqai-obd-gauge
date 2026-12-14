@@ -320,8 +320,8 @@ int main(int argc, char** argv) {
   std::string audioH = readFile(gaugeDir + "/audio.h");
   std::string audioCpp = readFile(gaugeDir + "/audio.cpp");
   std::string inputCpp = readFile(gaugeDir + "/input.cpp");
-  std::string wifiBoardCc = readFile("../main/boards/common/wifi_board.cc");
-  std::string wifiBoardH = readFile("../main/boards/common/wifi_board.h");
+  std::string wifiBoardCc = readFile(boardDir + "/../common/wifi_board.cc");
+  std::string wifiBoardH = readFile(boardDir + "/../common/wifi_board.h");
   std::string bridgeH = readFile(boardDir + "/gauge_bridge.h");
   std::string bridgeCc = readFile(boardDir + "/gauge_bridge.cc");
   CHECK(!mainCpp.empty(), "read main.cpp");

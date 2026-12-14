@@ -4,6 +4,7 @@
 // ============================================================
 #include "audio.h"
 #include "data.h"
+#include "deepsleep.h"  // P1-01: 静默核查期不出声
 #include <cstring>  // fix21: 安全横幅文案拷贝
 
 #include <Arduino.h>
@@ -47,6 +48,7 @@ static bool s_safetyReq = false;   // 安全报警一次请求（FireAlarm 置�
 // 用 Schedule 而不用直接 PlaySound: 仪表任务与音频任务是两个线程,
 // PlaySound 内部会碰解码队列, 走主任务与桥的 Speak/Alert 一致, 安全。
 static void playOneBeep() {
+  if (deepSleepSilentActive()) return;  // P1-01 静默核查不出声 (功放亦已禁用)
   Application::GetInstance().Schedule([]() {
     Application::GetInstance().PlaySound(Lang::Sounds::OGG_EXCLAMATION);
   });
@@ -64,7 +66,7 @@ bool audioOk() { return s_audioOk; }
 // 只由 input.cpp 短按切页成功处调一次；与报警声同走 Schedule→PlaySound
 // 队列，不抢占语音（语音播报期间排队，见 audio.h）。
 void audioPageBeep() {
-  if (!s_audioOk) return;
+  if (!s_audioOk || deepSleepSilentActive()) return;  // P1-01 静默核查不出声
   Application::GetInstance().Schedule([]() {
     Application::GetInstance().PlaySound(Lang::Sounds::OGG_POPUP);
   });

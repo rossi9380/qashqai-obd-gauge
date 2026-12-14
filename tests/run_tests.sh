@@ -93,4 +93,19 @@ g++ -std=c++17 test_fix22.cc -o test_fix22
 echo "=== test_fix23 (deep sleep + weather retry) ==="
 g++ -std=c++17 -I"$BOARD/gauge" test_fix23.cc -o test_fix23
 ./test_fix23 "$BOARD/gauge" "$BOARD"
+echo "=== test_fix24 (voice prebuffer/jitter/audio priority + page override) ==="
+g++ -std=c++17 test_fix24.cc -o test_fix24
+./test_fix24 "../main"
+echo "=== test_fix25 (GPS full-info page) ==="
+g++ -std=c++17 test_fix25.cc -o test_fix25
+./test_fix25 "$BOARD/gauge"
+echo "=== test_fix26 (OBD schedule/font true width/clear cancel) ==="
+g++ -std=c++17 -I"$BOARD/gauge" test_fix26.cc -o test_fix26
+./test_fix26 "$BOARD/gauge"
+echo "=== test_fix27 (beautify: units/no-data gray/color semantics/simple bright) ==="
+g++ -std=c++17 test_fix27.cc -o test_fix27
+./test_fix27 "$BOARD/gauge" "$BOARD"
+echo "=== test_p1_01_deepsleep (engine confidence/silent wake/peripheral off) ==="
+g++ -std=c++17 -I"$BOARD/gauge" test_p1_01_deepsleep.cc -o test_p1_01_deepsleep
+./test_p1_01_deepsleep "$BOARD/gauge" "$BOARD"
 echo "=== ALL HOST TESTS DONE ==="

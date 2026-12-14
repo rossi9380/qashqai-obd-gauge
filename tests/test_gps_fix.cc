@@ -343,8 +343,9 @@ int main(int argc, char** argv) {
   CHECK(!contains(sensors, "Serial0.println(\"$PMTK"),
         "fix15 no PMTK config sent to CASIC module");
   CHECK(contains(datah, "gpsSnrMax"), "fix15 data.h has gpsSnrMax");
-  CHECK(contains(vb, "VB_S_G_SNR") && contains(vb, "gpsSnrMax"),
-        "fix15 GPS page shows strongest SNR");
+  // fix25: 最强 SNR 数字改为每星 SNR 信号柱 (用户确认全信息页)
+  CHECK(contains(vb, "gpsSnrBars") && contains(sensors, "gpsSnrMax"),
+        "fix25 GPS page shows per-sat SNR bars");
   printf("test_gps_fix: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

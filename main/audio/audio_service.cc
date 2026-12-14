@@ -140,7 +140,7 @@ void AudioService::Start() {
             audio_service->AudioOutputTask();
             vTaskDelete(NULL);
         },
-        "audio_output", 2048 * 2, this, 4, &audio_output_task_handle_);
+        "audio_output", 2048 * 2, this, 7, &audio_output_task_handle_);
 #else
     /* Start the audio input task */
     xTaskCreate(
@@ -158,7 +158,7 @@ void AudioService::Start() {
             audio_service->AudioOutputTask();
             vTaskDelete(NULL);
         },
-        "audio_output", 2048, this, 4, &audio_output_task_handle_);
+        "audio_output", 2048, this, 7, &audio_output_task_handle_);
 #endif
 
     /* Start the opus codec task */
@@ -168,7 +168,7 @@ void AudioService::Start() {
             audio_service->OpusCodecTask();
             vTaskDelete(NULL);
         },
-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+        "opus_codec", 2048 * 12, this, 6, &opus_codec_task_handle_);
 }
 
 void AudioService::Stop() {
@@ -336,6 +336,40 @@ void AudioService::AudioOutputTask() {
             break;
         }
 
+        // fix24: prebuffer each burst. TTS arrives over mobile WiFi in
+        // clumps; starting on the first 60ms frame guarantees audible
+        // gaps. Wait (bounded) until ~600ms is queued, then play out
+        // smoothly. Short beeps/notifications just hit the timeout cap
+        // only if the stream stalls; a complete short clip already in
+        // queue is released by the drained check below.
+        if (!playback_primed_) {
+            auto deadline = std::chrono::steady_clock::now() +
+                            std::chrono::milliseconds(PLAYBACK_PREBUFFER_TIMEOUT_MS);
+            size_t last_total = 0;
+            auto last_growth = std::chrono::steady_clock::now();
+            while (!service_stopped_.load() &&
+                   audio_playback_queue_.size() + audio_decode_queue_.size() <
+                       PLAYBACK_PREBUFFER_PACKETS &&
+                   std::chrono::steady_clock::now() < deadline) {
+                audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(50));
+                size_t total = audio_playback_queue_.size() + audio_decode_queue_.size();
+                if (total != last_total) {
+                    last_total = total;
+                    last_growth = std::chrono::steady_clock::now();
+                } else if (std::chrono::steady_clock::now() - last_growth >
+                           std::chrono::milliseconds(250)) {
+                    break;  // stream paused/complete short clip: play what we have
+                }
+            }
+            if (service_stopped_.load()) {
+                break;
+            }
+            if (audio_playback_queue_.empty()) {
+                continue;
+            }
+            playback_primed_ = true;
+        }
+
         auto task = std::move(audio_playback_queue_.front());
         audio_playback_queue_.pop_front();
         output_in_flight_ = true;
@@ -370,6 +404,9 @@ void AudioService::AudioOutputTask() {
         }
 #endif
         output_in_flight_ = false;
+        if (audio_playback_queue_.empty() && audio_decode_queue_.empty()) {
+            playback_primed_ = false;  // fix24: next burst prebuffers again
+        }
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
         lock.unlock();

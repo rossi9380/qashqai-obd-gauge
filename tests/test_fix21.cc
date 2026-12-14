@@ -436,20 +436,18 @@ int main(int argc, char** argv) {
   std::string audioCpp = readFile(gauge + "/audio.cpp");
   std::string audioH = readFile(gauge + "/audio.h");
   std::string bridgeCc = readFile(board + "/gauge_bridge.cc");
+  std::string dsH = readFile(gauge + "/deepsleep.h");
   CHECK(!mainCpp.empty() && !uiCpp.empty() && !audioCpp.empty() &&
         !audioH.empty() && !bridgeCc.empty(), "src: files readable");
-  CHECK(contains(mainCpp, "kVoltOffMaxV = 13.0f"), "src: volt threshold 13.0V");
-  CHECK(contains(mainCpp, "kRpmZeroOffMs = 3000"), "src: rpm0 confirm 3s");
-  CHECK(contains(mainCpp, "kVoltLowConfirmMs = 2000"), "src: volt low confirm 2s");
-  CHECK(contains(mainCpp, "kCandBadTolerateMs = 3000"), "src: candidate flash tolerate 3s");
+  CHECK(contains(dsH, "kChargeVoltMinV = 13.0f"), "src: volt threshold 13.0V (P1-01)");
+  CHECK(contains(dsH, "kStopRpmZeroMs = 3000"), "src: rpm0 confirm 3s (P1-01)");
+  CHECK(contains(dsH, "kStopVoltLowMs = 2000"), "src: volt low confirm 2s (P1-01)");
+  CHECK(contains(dsH, "STOP_CONFIRMED"), "src: confidence state (P1-01, old cand retired)");
   CHECK(contains(mainCpp, "obdPidLastOkMs(P_VOLT)"), "src: volt freshness via lastOkMs");
   CHECK(contains(mainCpp, "obdPidValid(P_VOLT)"), "src: volt validity gate");
-  CHECK(contains(mainCpp, "s_engState != ENG_OFF && voltOffCond"),
-        "src: volt path gated ENG_OFF (no repeat settle)");
-  CHECK(contains(mainCpp, "s_offCandMs += (now - s_candBadSinceMs)"),
-        "src: candidate clock frozen during flash");
-  CHECK(contains(mainCpp, "if (g_vd.linked && rpmFresh && g_vd.rpm > 50)"),
-        "src: linked+rpm>50 immediate revoke kept");
+  CHECK(contains(dsH, "stopEvidenceLatched"), "src: evidence latched no repeat (P1-01)");
+  CHECK(contains(dsH, "EngineConfidence::UNKNOWN"), "src: timeout UNKNOWN not off (P1-01)");
+  CHECK(contains(dsH, "EngineConfidence::RUNNING"), "src: fresh rpm RUNNING revoke (P1-01)");
   CHECK(contains(uiCpp, "s_farewellUntil = millis() + 8000"), "src: farewell 8s");
   CHECK(contains(uiCpp, "if (!s_farewell) uiDrawBanners();"),
         "src: banners suppressed during farewell");
@@ -471,18 +469,18 @@ int main(int argc, char** argv) {
 
   std::string netfetchCpp = readFile(gauge + "/netfetch.cpp");
   std::string xzPage = readFile(board + "/gauge_page_xiaozhi.cc");
-  CHECK(contains(netfetchCpp, "kHomeIntervalMs = 60UL * 1000"), "src home: hub 60s interval");
-  CHECK(contains(netfetchCpp, "kHomeRetryMs = 15UL * 1000"), "src home: hub fail retry 15s");
-  CHECK(contains(netfetchCpp, "keep last snapshot"),
+  CHECK(contains(netfetchCpp, "kHubIntervalMs = 60UL * 1000"), "src home: hub 60s interval");
+  CHECK(contains(netfetchCpp, "kHubRetryMs = 15UL * 1000"), "src home: hub fail retry 15s");
+  CHECK(contains(netfetchCpp, "keep last snapshot, retry 15s"),
         "src home: failure retains snapshot");
   CHECK(!contains(netfetchCpp, "home set offline"), "src home: no offline overwrite");
   CHECK(contains(netfetchCpp, "void netfetchKick()"), "src home: kick entry");
   CHECK(contains(netfetchCpp, "公开版默认未配置"),
-        "src home: public build unconfigured by default");
+        "src home: unconfigured stub (public)");
   CHECK(contains(uiCpp, "netfetchKick();"), "src home: page entry kicks fetch");
   CHECK(contains(xzPage, "if (!s_home.online)"),
         "src home: display gate snapshot only");
-  CHECK(contains(xzPage, "\"未配置\""), "src home: unconfigured card");
+  CHECK(contains(xzPage, "\"灯 --\""), "src home: no-data lights --");
   CHECK(!contains(xzPage, "状态未知"), "src home: no blank unknown card");
 
   printf("test_fix21: %d pass, %d fail\n", g_pass, g_fail);

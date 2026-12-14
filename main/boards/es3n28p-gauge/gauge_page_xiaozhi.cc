@@ -8,18 +8,18 @@
 //   顶栏: 小智状态(在线绿点/离线灰点) + 车速·转速(居中, 随值变色) + 日期·农历(右)
 //   左栏: 大时间 + 星期 + 车内温度(DS18B20, 金) + 日落(GPS 经纬度本地算) + 猫(上下居中)
 //   右上天气卡: 天气图标 + 天气 + 大温度 / 今日高低温 / 明日 / 湿度·风力 / 空气·紫外线 / 逐时 4 格
-//   右下双卡: 左「车辆」2×2 (电瓶/水温/平均油耗/故障码, OBD 本地实测) / 右「家里」(默认未配置)
+//   右下双卡: 左「车辆」2×2 (电瓶/水温/平均油耗/故障码, OBD 本地实测) / 右「家里」(HA 状态)
 // 四态: default / hot(车内≥32℃) / fault(有故障码) / offline(小智离线)
 // 猫 11 姿势 (assets.h 已有全部 RLE, 零新增闪存): 优先级
 //   久驾 > 冷/热 > 天气(雨/晴) > 深夜 > 默认; 聆听/说话即时覆盖;
 //   离线睡姿优先于深夜; 启动伸懒腰只在通电后 10 秒内播一次。
-// 真实数据原则: 天气由联网任务填 (netfetch.cpp; 公共天气接口用免 key 的
-//   Open-Meteo); 家里默认未配置 (使用者在 netfetch.cpp 里对接自己的服务后回填);
-//   无数据显 "--" / 「未配置」, 绝不编假数据。
+// 真实数据原则: 天气/家里由联网任务填 (netfetch.cpp; 车上 M03X 到不了家里局域网,
+//   但家里服务 自家服务 公网可达、/api/home-status 公开只读免鉴权, 可接;
+//   公共天气接口用免 key 的 Open-Meteo), 无数据显 "--" / 离线态, 绝不编假数据。
 //   天气离线有存货时: 大温度转暗色、明标「HH:MM 更新的存货·已离线 X 小时 X 分」,
 //   逐时预报换成本趟数据条 (本趟时长/里程/平均车速/最高水温)。
 // 配色纪律: 金色只给栏目标签(车辆/家里)与车内温度; 白=主数据; 灰=次数据;
-//   暗灰=再次级(日落/家里状态); 绿/红只给状态点与报警; 橙只给天气卡顶部小段 accent。
+//   暗灰=再次级(日落/服务); 绿/红只给状态点与报警; 橙只给天气卡顶部小段 accent。
 // 绘制: 帧内缓存, 只重画变化区域; 状态/姿势变化时全量重画, 其余 1 秒刷新一次动态文字。
 // 20 秒空闲回落只在长按唤醒进入时生效 (见 gauge_bridge.cc CheckIdleReturn):
 //   短按循环进本页是正常仪表页, 不自动踢回。
@@ -66,6 +66,7 @@ static const uint16_t kFaint = 0x736C;     // 再次级暗灰 (118,110,100)
 static const uint16_t kGreen = 0x4EF0;     // 绿 (74,222,128)
 static const uint16_t kRed = 0xFA8A;       // 红 (248,80,80)
 static const uint16_t kGrayDot = 0x6B6D;   // 离线灰点 (110,110,110)
+static const uint16_t kNoData = 0x8410;    // fix27 美化03: 无数据中性灰 (128,128,128), -- 与单位同灰无米色残留
 static const uint16_t kSun = 0xFE28;       // 太阳黄 (255,196,64)
 static const uint16_t kCloud = 0xC659;     // 云灰 (196,200,206)
 static const uint16_t kRainBlue = 0x653F;  // 雨蓝 (96,165,250)
@@ -331,7 +332,7 @@ static void drawTopBar(bool online) {
   if (hasSpd) snprintf(rpmS, sizeof rpmS, "%.0f", showRpm);
   else snprintf(rpmS, sizeof rpmS, "--");
   const char* u1 = " km/h";
-  const char* u2 = " r/min";
+  const char* u2 = " RPM";  // fix27 美化02: r/min -> RPM (转速口径统一)
   int w1 = cjkStrWidth(spd, FONT_CJK_12) + cjkStrWidth(u1, FONT_CJK_9);
   int wsep = cjkStrWidth(" · ", FONT_CJK_9);
   int w2 = cjkStrWidth(rpmS, FONT_CJK_12) + cjkStrWidth(u2, FONT_CJK_9);
@@ -606,9 +607,13 @@ static void drawHomeCard(bool online) {
   int tx = kHomeX0 + 14;
   (void)online;  // fix21: 是否显示只看快照本身, 不看当前在线态
   if (!s_home.online) {
-    // 未配置 (或从未取到): 整卡只显「未配置」, 不留旧数据装实时。
-    // 接了自己服务后快照 online=true, 显示下面四行; 失败保留上次值。
-    drawCjkSpr(tx, kCardRowY[1], "未配置", FONT_CJK_12, kMuted);
+    // fix21: 从未取到过才显 -- (不空白); 取到过则失败/离线保留上次值
+    // 继续显示 (netfetch 失败不覆盖快照), 联网恢复后自动刷新。
+    // 布局/字号/颜色与有数据时同行同位, 只换文案。
+    drawCjkSpr(tx, kCardRowY[0], "灯 --", FONT_CJK_9, kNoData);
+    drawCjkSpr(tx, kCardRowY[1], "客厅 --℃", FONT_CJK_9, kNoData);
+    drawCjkSpr(tx, kCardRowY[2], "服务器 --", FONT_CJK_9, kNoData);
+    drawCjkSpr(tx, kCardRowY[3], "服务 --", FONT_CJK_9, kNoData);
     return;
   }
   char buf[32];
@@ -617,7 +622,8 @@ static void drawHomeCard(bool online) {
   drawCjkSpr(tx, kCardRowY[0], buf, FONT_CJK_9, kMuted);
   if (s_home.hasLivingTemp) snprintf(buf, sizeof buf, "客厅 %.1f℃", s_home.livingTempC);
   else snprintf(buf, sizeof buf, "客厅 --℃");
-  drawCjkSpr(tx, kCardRowY[1], buf, FONT_CJK_9, kMuted);
+  drawCjkSpr(tx, kCardRowY[1], buf, FONT_CJK_9,
+             s_home.hasLivingTemp ? kMuted : kNoData);  // fix27 美化03
   if (s_home.hasServer) {
     snprintf(buf, sizeof buf, "服务器 %s", s_home.serverOk ? "正常" : "异常");
     tft.fillCircle(tx - 4, kCardRowY[2] + 4, 2, s_home.serverOk ? kGreen : kRed);
@@ -625,10 +631,14 @@ static void drawHomeCard(bool online) {
     snprintf(buf, sizeof buf, "服务器 --");
     tft.fillCircle(tx - 4, kCardRowY[2] + 4, 2, kGrayDot);
   }
-  drawCjkSpr(tx, kCardRowY[2], buf, FONT_CJK_9, kMuted);
+  // fix27 美化06: 服务器正常文字绿 (与绿点同色), 异常红, 无数据灰。
+  drawCjkSpr(tx, kCardRowY[2], buf, FONT_CJK_9,
+             s_home.hasServer ? (s_home.serverOk ? kGreen : kRed) : kNoData);
   if (s_home.hasHub) snprintf(buf, sizeof buf, "服务 %u 项全绿", s_home.hubOk);
   else snprintf(buf, sizeof buf, "服务 --");
-  drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kFaint);
+  // fix27 美化06/03: 服务全绿文字绿, 无数据灰。
+  drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9,
+             s_home.hasHub ? kGreen : kNoData);
 }
 
 // ---------------- fix23 唤醒反馈覆盖层 (不改布局, 底部状态带) ----------------

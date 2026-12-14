@@ -17,6 +17,7 @@ static SleepInputs base() {
   in.nowMs = 10000000;
   in.bootMs = 0;
   in.carSeen = true;
+  in.stopEvidenceLatched = true;  // P1-01: 熄火边沿须有锁存新鲜证据背书
   return in;
 }
 
@@ -114,7 +115,14 @@ int main(int argc, char** argv) {
     std::string nf = readFile(gauge + "/netfetch.cpp");
     std::string obd = readFile(gauge + "/obd.cpp");
     CHECK(contains(ds, "ESP_EXT1_WAKEUP_ANY_LOW"), "src ext1 any-low wake");
-    CHECK(contains(ds, "(1ULL << 3) | (1ULL << 21)"), "src wake IO3+IO21");
+    // P2 引脚统一 config.h: 掩码用宏, 数值在 config.h 核对仍是 IO3/IO21。
+    CHECK(contains(ds, "(1ULL << GAUGE_PAGE_BUTTON_GPIO)") &&
+              contains(ds, "(1ULL << CAN_RX_PIN)"),
+          "src wake IO3+IO21 (config macros)");
+    { std::string cfg = readFile(board + "/config.h");
+      CHECK(contains(cfg, "#define GAUGE_PAGE_BUTTON_GPIO  GPIO_NUM_3") &&
+                contains(cfg, "#define CAN_RX_PIN GPIO_NUM_21"),
+            "src config wake pins IO3+IO21"); }
     CHECK(contains(ds, "esp_sleep_enable_timer_wakeup"), "src timer wake");
     CHECK(contains(ds, "uiBacklightOffNow"), "src backlight off before sleep");
     CHECK(contains(obd, "obdPrepareDeepSleep"), "src twai stop before sleep");

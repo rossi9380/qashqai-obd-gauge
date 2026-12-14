@@ -1296,6 +1296,7 @@ void storeBegin() {
   g_persist.battLastRestV = s_pref.getFloat("batRest", 0);
   g_persist.battLastCrankV = s_pref.getFloat("batCrank", 0);
   g_persist.fuelLastTank  = s_pref.getFloat("fuelLast", -1);
+  // fix25b: 停车位置用户取消, 旧键 parkLat/parkLon 孤键清理 (见下方 remove)。
   // P2-45: battRestV/battCrankMinV 无任何读取方, 停止 NVS 读写并清掉孤键
   // (g_vd 里的运行时值仍由 main.cpp 采样并打 [BATT] 日志, 不受影响)。
   // P2-47: CarCYD 页已删, cornerSig/gaugeSig 无任何调用方, 停止读写并清掉孤键
@@ -1326,6 +1327,8 @@ void storeBegin() {
   s_pref.remove("battCrankMinV");
   s_pref.remove("corner");
   s_pref.remove("gauge");
+  s_pref.remove("parkLat");  // fix25b 停车位置取消
+  s_pref.remove("parkLon");
 }
 
 // 2026-12-10 fix5 (GPT 31 段 P0)：O10 剩余的读回失败与首次迁移接管漏洞。

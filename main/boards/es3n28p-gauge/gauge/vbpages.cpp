@@ -12,6 +12,7 @@
 
 #include "canbus.h"
 #include "obd.h"
+#include "sensors.h"  // fix25: g_track 轨迹点
 #include "pagedraw.h"
 #include "hud_faces.h"  // fix9 转速页头像四表情 (fix10 HUD 页已删, 素材保留)
 #include "ui.h"
@@ -212,7 +213,9 @@ static void extAvgFuelStr(char* buf, size_t n, bool* ok) {
       good = dKm > 0.1f && dAvg > 0.1f;
     }
   }
-  if (good) snprintf(buf, n, "%.1fL", (double)avgV);
+  // fix27 美化02: 只回数值串, 单位 "L/100km" 由 vbFooterDynamic 以
+  // CJK_9 小字混排 (同 Arc 新页口径), 整组居中; 无数据 "--" 不带单位。
+  if (good) snprintf(buf, n, "%.1f", (double)avgV);
   else snprintf(buf, n, "--");
   if (ok) *ok = good;
 }
@@ -308,7 +311,35 @@ static void vbFooterDynamic(uint8_t page) {
     extTripTimeStr(b, sizeof b, &ok);
     extFootVal(s_gpsFootCache[1], cx[1], b, ok ? TFT_WHITE : EXT_DIM);
     extAvgFuelStr(b, sizeof b, &ok);
-    extFootVal(s_gpsFootCache[2], cx[2], b, ok ? TFT_WHITE : EXT_DIM);
+    // fix27 美化02: GPS 平均油耗 "7.8L" -> "7.8 L/100km" (数值 PF_2 +
+    // 单位 CJK_9 EXT_DIM, 整组居中 cx266; 擦除宽 104 覆盖整组防残影,
+    // 列宽 213..319 内)。缓存键含 ok 态, 值/态变化才重画。
+    {
+      ExtFootCache& c = s_gpsFootCache[2];
+      char key[20];
+      snprintf(key, sizeof key, "%s%c", b, ok ? '1' : '0');
+      if (!c.init || strcmp(key, c.txt) != 0) {
+        TFT_eSPI& tft = uiTft();
+        tft.fillRect(cx[2] - 52, 222, 104, 18, EXT_BG);
+        if (ok) {
+          pdSetFont(PF_2);
+          int vw = tft.textWidth(b);
+          int uw = cjkStrWidth(" L/100km", FONT_CJK_9);
+          int x0 = cx[2] - (vw + uw) / 2;
+          tft.setTextColor(TFT_WHITE, TFT_WHITE);
+          tft.setTextDatum(TL_DATUM);
+          tft.setCursor(x0, 223);
+          tft.print(b);
+          drawCjkSpr(x0 + vw, 223 + 16 - 9, " L/100km", FONT_CJK_9, EXT_DIM);
+        } else {
+          pdText(cx[2], 231, b, EXT_DIM, PF_2, MC_DATUM);
+        }
+        strncpy(c.txt, key, sizeof c.txt - 1);
+        c.txt[sizeof c.txt - 1] = 0;
+        c.col = ok ? TFT_WHITE : EXT_DIM;
+        c.init = true;
+      }
+    }
     return;
   }
   if (page == PAGE_VB_HEALTH) {
@@ -1059,9 +1090,11 @@ static void vbArc2Static() {
   tft.drawRect(190, 118, 58, 42, VB_RGB(96, 96, 96));
   pdText(219, 123, "RPM", C_DIM, PF_1, MC_DATUM);
   // --- 中央 "km/h" 标签 (静态), 车速动态 ---
-  // fix19: km/h 上移至 y150 (墨区约 142..158), 与下方档位标签 (y168 起)
-  // 脱开不再压字裁切; 车速 PF_6 墨底约 y140, 不碰。
-  pdText(148, 150, "km/h", TFT_WHITE, PF_2, MC_DATUM);
+  // fix27 美化01/02: PF_2 小写字形呈小型大写且墨顶 y142 被车速值框
+  // (110,107,76,38 底 y145) 擦掉上半, 实渲像 "KM/H" 残字; 改 CJK_12
+  // 真小写 (33px), 顶 y146 在值框之下、档位标签 y168 之上, 中心 x148 不变。
+  drawCjkSpr(148 - cjkStrWidth("km/h", FONT_CJK_12) / 2, 146, "km/h",
+             FONT_CJK_12, TFT_WHITE);
   // --- 左下水温: "COOLANT" 标签 + 蓝->青静态渐变条 + "°C" ---
   // 渐变条 x22-79、y186-196 (原图实测为蓝->青/蓝绿静态渐变, 非蓝->红):
   // x22 (90,130,218) -> x79 (55,172,181), 逐列插值。
@@ -1264,125 +1297,263 @@ static void vbHealthDynamic() {
 }
 
 // ============================================================
-// 第 4 张: GPS 赛车数据 (page6)
-// 左侧罗盘 (62,106) R=50; 右侧四行 (速度/海拔/卫星数/经纬度);
-// 底部定位行; 顶栏分隔线 y=40。
-// fix15: 底部右侧显 GSV 最强 SNR (真实解析, 无信号显 --), 不虚构信号格。
+// fix25 GPS 全信息页 (用户确认主图 gps-all-main + 轨迹右下小指南针):
+// 左轨迹小图 (实时轨迹, 等比例缩放, 起点灰/当前绿, 右下指南针;
+// fix25b 停车位置取消, 轨迹框放大占满左栏); 右 GPS 车速 + OBD 对照 +
+// 航向/海拔/经纬度;
+// 状态卡定位类型 2D/3D + 卫星用/见 + GPS/北斗分星座用星 + HDOP 精度 +
+// 每星 SNR 信号柱; 顶栏时间源 GPS/网络。全部真实数据, 无数据显 --。
 // ============================================================
-// fix20 GPS 页 (外部包 page07): 左罗盘 (圆心68,94 r60, 北/东/南/西 + 航向
-// 针 + 方位文字), 右 GPS车速/海拔/纬度/经度, 下定位状态卡 (定位/卫星用见/
-// 信号强度+信号格), 底栏本趟里程/本趟时间/平均油耗 (vbFooter* GPS 分支)。
-// 无定位: 车速/海拔/经纬度 "--", 方位 "--" 不画针; 航向低速门控:
-// GPS 车速 <5km/h 时方位显 "--" 不画针 (静止航向无意义, 不保留旧值冒充)。
-static float s_gpsLastCourse = -1.0f;
-static bool s_gpsLastCourseValid = false;
-static char s_gLatTxt[24], s_gLonTxt[24], s_gFixTxt[16], s_gHeadTxt[20];
-static uint16_t s_gFixColor = 0;
-static bool s_gpsTxtInit = false;
-static int s_gpsSnrCache = -2;  // -2=未画, -1=无数据, >=0=SNR 值
-static char s_gpsSatsTxt[16] = "";
+static char s_gTxtCache[10][40];
+static uint16_t s_gTxtCol[10];
+static bool s_gTxtInit = false;
+static uint32_t s_gPageGen = 0;  // 入页代次: 状态卡手动缓存失效用
+static uint32_t s_gTrackSig = 0;
+static bool s_gTrackInit = false;
+static int s_gCompassBucket = -999;  // -1=低速灰停北, >=0=航向/3 度桶
 
-static void vbGpsLatLonText(const char* lat, const char* lon) {
-  TFT_eSPI& tft = uiTft();
-  if (s_gpsTxtInit && strcmp(lat, s_gLatTxt) == 0 && strcmp(lon, s_gLonTxt) == 0)
+// 混排绘制 (fix25 SHOT 实测): CJK 字库拉丁字形右半残缺 (GPS 像 CFS、
+// OBD 像 CBC), ASCII 段改 FreeSans (pdText), 中文段仍 CJK 字库。
+static PdFont vbGpsAsciiFont(const CjkFont& f) {
+  return f.size <= 9 ? PF_1 : f.size <= 12 ? PF_FS9 : PF_FS12;
+}
+static int vbGpsMixedWidth(const char* txt, const CjkFont& font) {
+  int w = 0;
+  const char* p = txt;
+  while (*p) {
+    bool ascii = (unsigned char)*p < 0x80;
+    const char* q = p;
+    while (*q && (((unsigned char)*q < 0x80) == ascii)) q++;
+    char run[48];
+    size_t n = (size_t)(q - p);
+    if (n >= sizeof run) n = sizeof run - 1;
+    memcpy(run, p, n);
+    run[n] = 0;
+    w += ascii ? pdTextWidth(run, vbGpsAsciiFont(font))
+               : cjkStrWidth(run, font);
+    p = q;
+  }
+  return w;
+}
+static void vbGpsDrawMixed(int x, int y, const char* txt,
+                           const CjkFont& font, uint16_t color) {
+  int cx = x;
+  const char* p = txt;
+  while (*p) {
+    bool ascii = (unsigned char)*p < 0x80;
+    const char* q = p;
+    while (*q && (((unsigned char)*q < 0x80) == ascii)) q++;
+    char run[48];
+    size_t n = (size_t)(q - p);
+    if (n >= sizeof run) n = sizeof run - 1;
+    memcpy(run, p, n);
+    run[n] = 0;
+    if (ascii) {
+      // FreeSans TL 锚点比 CJK 顶边低约 2px, 上提对齐中文段
+      int dy = font.size <= 9 ? 0 : -2;
+      pdText(cx, y + dy, run, color, vbGpsAsciiFont(font), TL_DATUM);
+      cx += pdTextWidth(run, vbGpsAsciiFont(font));
+    } else {
+      drawCjkSpr(cx, y, run, font, color);
+      cx += cjkStrWidth(run, font);
+    }
+    p = q;
+  }
+}
+
+// 通用文本缓存绘制: slot 区分区域, 文本/颜色未变不重画 (fix12 教训:
+// 静态重画时 s_gTxtInit=false 强制失效)。
+static void vbGpsText(int slot, int x, int y, int w, int h, const char* txt,
+                      const CjkFont& font, uint16_t color, uint16_t bg,
+                      bool rightAlign) {
+  if (s_gTxtInit && strcmp(txt, s_gTxtCache[slot]) == 0 &&
+      color == s_gTxtCol[slot])
     return;
-  tft.fillRect(196, 110, 118, 18, EXT_BG);
-  tft.fillRect(196, 134, 118, 18, EXT_BG);
-  uint16_t col = g_vd.gpsFix ? TFT_WHITE : EXT_DIM;
-  drawCjkSpr(314 - cjkStrWidth(lat, FONT_CJK_16), 112, lat, FONT_CJK_16, col);
-  drawCjkSpr(314 - cjkStrWidth(lon, FONT_CJK_16), 136, lon, FONT_CJK_16, col);
-  strncpy(s_gLatTxt, lat, sizeof s_gLatTxt - 1); s_gLatTxt[sizeof s_gLatTxt - 1] = 0;
-  strncpy(s_gLonTxt, lon, sizeof s_gLonTxt - 1); s_gLonTxt[sizeof s_gLonTxt - 1] = 0;
-  s_gpsTxtInit = true;
+  TFT_eSPI& tft = uiTft();
+  tft.fillRect(x, y, w, h, bg);
+  int tx = rightAlign ? x + w - vbGpsMixedWidth(txt, font) : x;
+  vbGpsDrawMixed(tx, y + (h - font.size) / 2, txt, font, color);
+  strncpy(s_gTxtCache[slot], txt, sizeof s_gTxtCache[slot] - 1);
+  s_gTxtCache[slot][sizeof s_gTxtCache[slot] - 1] = 0;
+  s_gTxtCol[slot] = color;
+  s_gTxtInit = true;
 }
 
-static void vbGpsFixText(const char* txt, uint16_t color) {
-  TFT_eSPI& tft = uiTft();
-  if (s_gpsTxtInit && strcmp(txt, s_gFixTxt) == 0 && color == s_gFixColor) return;
-  tft.fillRect(12, 180, 96, 20, EXT_CARD);
-  drawCjkSprGray4(14, 182, txt, uiGray4Font16(), color);
-  strncpy(s_gFixTxt, txt, sizeof s_gFixTxt - 1); s_gFixTxt[sizeof s_gFixTxt - 1] = 0;
-  s_gFixColor = color;
-  s_gpsTxtInit = true;
+static const char* vbDir8(float deg) {
+  static const char* kDir[8] = {"北", "东北", "东", "东南",
+                                "南", "西南", "西", "西北"};
+  int idx = (int)((deg + 22.5f) / 45.0f) % 8;
+  if (idx < 0) idx += 8;
+  return kDir[idx];
 }
 
-// 罗盘针: 前半红三角 (尖 r36) + 后半灰三角 (尖 r30), 按航向旋转 (0=北顺时针)。
-static void vbCompassArrow(float courseDeg) {
+// 轨迹小图 + 右下小指南针。包围盒含轨迹点/当前位置, 经度按
+// cos(纬度) 修正后等比例 fit (开得远自动缩小, 纵横比不变)。
+static void vbGpsTrackMap(bool courseValid, float courseDeg) {
   TFT_eSPI& tft = uiTft();
-  float th = courseDeg * (float)M_PI / 180.0f;
-  float sx = sinf(th), cy = -cosf(th);   // 前向单位向量
-  float px = cosf(th), py = sinf(th);    // 垂直单位向量
-  int tipX = 68 + (int)(36 * sx), tipY = 94 + (int)(36 * cy);
-  int tailX = 68 - (int)(30 * sx), tailY = 94 - (int)(30 * cy);
-  int lX = 68 + (int)(7 * px), lY = 94 + (int)(7 * py);
-  int rX = 68 - (int)(7 * px), rY = 94 - (int)(7 * py);
-  tft.fillTriangle(tipX, tipY, lX, lY, rX, rY, EXT_RED);
-  tft.fillTriangle(tailX, tailY, lX, lY, rX, rY, EXT_DIM);
+  const int bx = 6, by = 26, bw = 122, bh = 140;  // fix25b 停车卡取消后放大
+  const int px0 = bx + 5, px1 = bx + bw - 5;    // 绘图区 x 11..123
+  const int py0 = by + 14, py1 = by + bh - 5;   // 绘图区 y 40..161
+  bool hasCur = g_vd.gpsFix && g_vd.gpsLat != 0;
+  // 签名: 点数 + 当前坐标量化 + 定位状态, 变了才重画整图
+  uint32_t sig = (uint32_t)g_trackN * 2654435761u;
+  if (hasCur) sig ^= (uint32_t)(g_vd.gpsLat * 100000.0) * 97u ^
+                     (uint32_t)(g_vd.gpsLon * 100000.0);
+  int bucket = courseValid ? (int)(courseDeg / 3.0f) : -1;
+  bool trackChanged = !s_gTrackInit || sig != s_gTrackSig;
+  if (!trackChanged && bucket == s_gCompassBucket) return;
+  if (trackChanged) {
+    s_gTrackSig = sig;
+    s_gTrackInit = true;
+    tft.fillRoundRect(bx, by, bw, bh, 4, EXT_CARD);
+    tft.drawRoundRect(bx, by, bw, bh, 4, EXT_LINE);
+    for (int gx = bx + 20; gx < bx + bw - 4; gx += 20)
+      tft.drawLine(gx, by + 3, gx, by + bh - 3, VB_RGB(18, 42, 56));
+    for (int gy = by + 18; gy < by + bh - 4; gy += 18)
+      tft.drawLine(bx + 3, gy, bx + bw - 3, gy, VB_RGB(18, 42, 56));
+    drawCjkSpr(bx + 5, by + 3, "轨迹", FONT_CJK_9, EXT_LABEL);
+    // 包围盒
+    double minLat = 1e9, maxLat = -1e9, minLon = 1e9, maxLon = -1e9;
+    int nPts = 0;
+    auto grow = [&](double la, double lo) {
+      if (la < minLat) minLat = la;
+      if (la > maxLat) maxLat = la;
+      if (lo < minLon) minLon = lo;
+      if (lo > maxLon) maxLon = lo;
+      nPts++;
+    };
+    if (g_track) for (int i = 0; i < g_trackN; i++) grow(g_track[i].lat, g_track[i].lon);
+    if (hasCur) grow(g_vd.gpsLat, g_vd.gpsLon);
+    if (nPts == 0) {
+      drawCjkSpr(bx + bw / 2 - cjkStrWidth("--", FONT_CJK_16) / 2,
+                 by + bh / 2 - 8, "--", FONT_CJK_16, EXT_DIM);
+    } else {
+      double midLat = (minLat + maxLat) / 2.0;
+      double cosLat = cos(midLat * M_PI / 180.0);
+      if (cosLat < 0.2) cosLat = 0.2;
+      double spanLat = maxLat - minLat;
+      double spanLon = (maxLon - minLon) * cosLat;
+      // 最小跨度约 55m, 防单点/停车漂移把图放大到抖动
+      if (spanLat < 0.0005) spanLat = 0.0005;
+      if (spanLon < 0.0005) spanLon = 0.0005;
+      double scale = fmin((px1 - px0) / spanLon, (py1 - py0) / spanLat);
+      double cLat = midLat, cLon = (minLon + maxLon) / 2.0;
+      auto proj = [&](double la, double lo, int& x, int& y) {
+        x = (px0 + px1) / 2 + (int)((lo - cLon) * cosLat * scale);
+        y = (py0 + py1) / 2 - (int)((la - cLat) * scale);
+        if (x < px0) x = px0;
+        if (x > px1) x = px1;
+        if (y < py0) y = py0;
+        if (y > py1) y = py1;
+      };
+      int x, y, px = -1, py = -1;
+      if (g_track) {
+        for (int i = 0; i < g_trackN; i++) {
+          proj(g_track[i].lat, g_track[i].lon, x, y);
+          if (px >= 0) {  // fix25b 发光感: 暗青晕染 + 亮芯
+            tft.drawLine(px, py + 1, x, y + 1, VB_RGB(10, 70, 90));
+            tft.drawLine(px + 1, py, x + 1, y, VB_RGB(10, 70, 90));
+            tft.drawLine(px, py, x, y, EXT_CYAN);
+          }
+          px = x; py = y;
+        }
+        if (g_trackN > 0) {  // 起点灰点
+          proj(g_track[0].lat, g_track[0].lon, x, y);
+          tft.fillCircle(x, y, 3, EXT_LABEL);
+        }
+        if (!hasCur && g_trackN > 0) {  // 无当前定位: 末点作轨迹终点
+          proj(g_track[g_trackN - 1].lat, g_track[g_trackN - 1].lon, x, y);
+          tft.fillCircle(x, y, 3, EXT_CYAN);
+        }
+      }
+      if (hasCur) {  // 当前位置绿点
+        proj(g_vd.gpsLat, g_vd.gpsLon, x, y);
+        if (px >= 0 && g_trackN > 0) tft.drawLine(px, py, x, y, EXT_CYAN);
+        tft.drawCircle(x, y, 7, VB_RGB(20, 90, 40));  // 当前点光晕
+        tft.fillCircle(x, y, 4, EXT_GREEN);
+        tft.drawCircle(x, y, 4, EXT_BG);
+      }
+    }
+  }
+  // 右下小指南针: 圆盘 + 北字 + 红白指针随航向转; 低速无航向灰停北。
+  {
+    const int cx = bx + bw - 17, cy = by + bh - 17, r = 14;
+    tft.fillCircle(cx, cy, r, VB_RGB(10, 20, 28));
+    tft.drawCircle(cx, cy, r, EXT_LINE);
+    tft.drawCircle(cx, cy, r - 3, VB_RGB(24, 48, 64));  // fix25b 内圈质感
+    for (int k = 0; k < 4; k++) {  // 四向刻度
+      float a = k * (float)M_PI / 2.0f;
+      tft.drawLine(cx + (int)((r - 2) * sinf(a)), cy - (int)((r - 2) * cosf(a)),
+                   cx + (int)(r * sinf(a)), cy - (int)(r * cosf(a)), EXT_LABEL);
+    }
+    drawCjkSpr(cx - cjkStrWidth("北", FONT_CJK_9) / 2, cy - r + 1, "北",
+               FONT_CJK_9, courseValid ? EXT_LABEL : EXT_DIM);
+    float deg = courseValid ? courseDeg : 0.0f;
+    float th = deg * (float)M_PI / 180.0f;
+    float sx = sinf(th), sy = -cosf(th);
+    float qx = cosf(th), qy = sinf(th);
+    int ny = cy + 2;  // 针心下移, 不压盘顶北字
+    int tipX = cx + (int)(6 * sx), tipY = ny + (int)(6 * sy);
+    int tailX = cx - (int)(6 * sx), tailY = ny - (int)(6 * sy);
+    int lX = cx + (int)(3 * qx), lY = ny + (int)(3 * qy);
+    int rX = cx - (int)(3 * qx), rY = ny - (int)(3 * qy);
+    tft.fillTriangle(tipX, tipY, lX, lY, rX, rY,
+                     courseValid ? EXT_RED : EXT_DIM);
+    tft.fillTriangle(tailX, tailY, lX, lY, rX, rY,
+                     courseValid ? TFT_WHITE : EXT_LINE);
+    tft.fillCircle(cx, ny, 1, EXT_BG);
+    s_gCompassBucket = bucket;
+  }
 }
 
 static void vbGpsStatic() {
   TFT_eSPI& tft = uiTft();
-  extTitleBar("GPS定位");
-  // 罗盘圈 + 方位字
-  tft.drawCircle(68, 94, 60, EXT_LINE);
-  tft.drawCircle(68, 94, 59, EXT_LINE);
-  extLabelC(68, 39, "北", EXT_LABEL);
-  extLabelC(117, 88, "东", EXT_LABEL);
-  extLabelC(68, 137, "南", EXT_LABEL);
-  extLabelC(19, 88, "西", EXT_LABEL);
+  extTitleBar("定位");
+  // 标题 GPS 用 FreeSans (灰度字库拉丁残缺), 定位二字右移避让
+  uiTft().fillRect(14, 2, 70, 20, EXT_BG);
+  pdText(14, 3, "GPS", TFT_WHITE, PF_FS12, TL_DATUM);
+  drawCjkSprGray4(14 + pdTextWidth("GPS", PF_FS12) + 2, 4, "定位",
+                  uiGray4Font16(), TFT_WHITE);
+  drawCjkSpr(176, 6, "时间源", FONT_CJK_12, EXT_LABEL);
   // 右侧标签 + 分隔线 + 单位
-  drawCjkSpr(142, 26, "GPS车速", FONT_CJK_12, EXT_LABEL);
-  drawCjkSpr(202, 66, "km/h", FONT_CJK_12, EXT_LABEL);
-  tft.drawLine(140, 84, 314, 84, EXT_LINE);
-  drawCjkSpr(142, 90, "海拔", FONT_CJK_12, EXT_LABEL);
-  drawCjkSpr(299, 91, "m", FONT_CJK_12, EXT_LABEL);
-  tft.drawLine(140, 108, 314, 108, EXT_LINE);
-  drawCjkSpr(142, 114, "纬度", FONT_CJK_12, EXT_LABEL);
-  tft.drawLine(140, 132, 314, 132, EXT_LINE);
-  drawCjkSpr(142, 138, "经度", FONT_CJK_12, EXT_LABEL);
-  // 定位状态卡
-  tft.fillRoundRect(4, 162, 312, 40, 6, EXT_CARD);
-  drawCjkSpr(14, 168, "定位状态", FONT_CJK_12, EXT_LABEL);
-  drawCjkSpr(116, 168, "卫星 用/见", FONT_CJK_12, EXT_LABEL);
-  drawCjkSpr(216, 168, "信号强度", FONT_CJK_12, EXT_LABEL);
-  s_gpsLastCourse = -1.0f;
-  s_gpsLastCourseValid = false;
-  s_gpsTxtInit = false;
-  s_gLatTxt[0] = 0; s_gLonTxt[0] = 0; s_gFixTxt[0] = 0; s_gHeadTxt[0] = 0;
-  s_gpsSnrCache = -2;
-  s_gpsSatsTxt[0] = 0;
+  vbGpsDrawMixed(140, 24, "GPS车速", FONT_CJK_12, EXT_LABEL);
+  vbGpsDrawMixed(198, 64, "km/h", FONT_CJK_12, EXT_LABEL);
+  const char* rows[4] = {"航向", "海拔", "纬度", "经度"};
+  for (int i = 0; i < 4; i++) {
+    int y = 84 + i * 21;
+    drawCjkSpr(140, y, rows[i], FONT_CJK_12, EXT_LABEL);
+    tft.drawLine(140, y + 16, 312, y + 16, EXT_LINE);
+  }
+  // 状态卡
+  tft.fillRoundRect(6, 170, 308, 32, 5, EXT_CARD);
+  tft.drawRoundRect(6, 170, 308, 32, 5, EXT_LINE);  // fix25b 状态卡描边
+  tft.drawLine(104, 174, 104, 198, EXT_LINE);
+  tft.drawLine(204, 174, 204, 198, EXT_LINE);
+  drawCjkSpr(12, 173, "定位状态", FONT_CJK_9, EXT_LABEL);
+  vbGpsDrawMixed(208, 173, "精度 HDOP", FONT_CJK_9, EXT_LABEL);
+  // 缓存全失效 (fix12 教训)
+  s_gTxtInit = false;
+  s_gPageGen++;
+  for (auto& t : s_gTxtCache) t[0] = 0;
+  s_gTrackInit = false;
+  s_gCompassBucket = -999;
 }
 
 static void vbGpsDynamic() {
   TFT_eSPI& tft = uiTft();
-  char b[32];
+  char b[40];
   bool fresh = (uint32_t)(millis() - g_vd.gpsLastMs) <= 5000;
-  // 航向门控: 有定位 + 航向有效 + GPS 车速 >=5km/h 才画针/方位
+  // 时间源 (顶栏): 1=GPS 2=网络 0=无
+  if (g_vd.clkSource == 1)
+    vbGpsText(0, 214, 4, 36, 16, "GPS", FONT_CJK_12, EXT_GREEN, EXT_BG, false);
+  else if (g_vd.clkSource == 2)
+    vbGpsText(0, 214, 4, 36, 16, "网络", FONT_CJK_12, EXT_CYAN, EXT_BG, false);
+  else
+    vbGpsText(0, 214, 4, 36, 16, "--", FONT_CJK_12, EXT_DIM, EXT_BG, false);
+  // 航向门控: 有定位 + 航向有效 + GPS 车速 >=5km/h (低速指南针灰停北)
   bool cv = g_vd.gpsFix && g_vd.gpsCourseValid && g_vd.gpsSpeed >= 5.0f;
-  float cc = cv ? g_vd.gpsCourse : 0;
-  bool changed = (cv != s_gpsLastCourseValid) ||
-                 (cv && fabsf(cc - s_gpsLastCourse) >= 3.0f);
-  if (changed) {
-    tft.fillCircle(68, 94, 40, EXT_BG);
-    if (cv) vbCompassArrow(cc);
-    s_gpsLastCourse = cc;
-    s_gpsLastCourseValid = cv;
-  }
-  // 方位文字 (罗盘内下方): 八方位 + 度数; 门控不满足显 "--"
-  if (cv) {
-    static const char* kDir[8] = {"北", "东北", "东", "东南",
-                                  "南", "西南", "西", "西北"};
-    int idx = (int)((cc + 22.5f) / 45.0f) % 8;
-    snprintf(b, sizeof b, "%s %.0f°", kDir[idx], (double)cc);
-  } else snprintf(b, sizeof b, "--");
-  if (strcmp(b, s_gHeadTxt) != 0) {
-    tft.fillRect(28, 106, 80, 20, EXT_BG);
-    drawCjkSpr(68 - cjkStrWidth(b, FONT_CJK_16) / 2, 108, b, FONT_CJK_16,
-               cv ? TFT_WHITE : EXT_DIM);
-    strncpy(s_gHeadTxt, b, sizeof s_gHeadTxt - 1);
-    s_gHeadTxt[sizeof s_gHeadTxt - 1] = 0;
-  }
-  // GPS 车速 (PF_6, 变色分档同车速规则; 自检取演示车速, 海拔/经纬不编造)
+  vbGpsTrackMap(cv, cv ? g_vd.gpsCourse : 0.0f);
+  // GPS 车速 (自检取演示车速, 其余 GPS 字段不编造)
   bool spdOk = false;
   float spdV = 0;
   if (g_selfTest) {
@@ -1398,56 +1569,127 @@ static void vbGpsDynamic() {
     spdCol = s <= 50 ? TFT_WHITE : s <= 80 ? EXT_GREEN
              : s <= 110 ? EXT_ORANGE : EXT_RED;
   }
-  pdVal(VB_S_G_SPD, 140, 48, 60, 34, b, spdCol, EXT_BG, PF_6, ML_DATUM);
-  // 海拔
-  if (g_vd.gpsFix) snprintf(b, sizeof b, "%.1f", (double)g_vd.gpsAlt);
+  pdVal(VB_S_G_SPD, 138, 46, 58, 32, b, spdCol, EXT_BG, PF_6, ML_DATUM);
+  // PF_6 字形背景高过值框, 会清掉上方标签下半 (SHOT 实测), 每帧补画标签
+  vbGpsDrawMixed(140, 24, "GPS车速", FONT_CJK_12, EXT_LABEL);
+  // OBD 车速对照 + 差值 (GPS-OBD, 两者都有才算差)
+  float obdV = 0;
+  bool obdOk = vbDemoPidValue(P_SPEED, &obdV) || obdPidValid(P_SPEED);
+  if (obdOk && !g_selfTest) obdV = obdPidValue(P_SPEED);
+  if (obdOk) snprintf(b, sizeof b, "OBD %.0f", (double)obdV);
+  else snprintf(b, sizeof b, "OBD --");
+  vbGpsText(3, 238, 36, 74, 16, b, FONT_CJK_12,
+            obdOk ? TFT_WHITE : EXT_DIM, EXT_BG, false);
+  if (spdOk && obdOk)
+    snprintf(b, sizeof b, "差 %+.0f", (double)(spdV - obdV));
+  else
+    snprintf(b, sizeof b, "差 --");
+  vbGpsText(4, 244, 54, 68, 16, b, FONT_CJK_12,
+            (spdOk && obdOk) ? EXT_AMBER : EXT_DIM, EXT_BG, false);
+  // 右侧四行值
+  if (cv) snprintf(b, sizeof b, "%s %.0f°", vbDir8(g_vd.gpsCourse),
+                   (double)g_vd.gpsCourse);
   else snprintf(b, sizeof b, "--");
-  pdVal(VB_S_G_ALT, 200, 87, 96, 18, b, g_vd.gpsFix ? TFT_WHITE : EXT_DIM,
-        EXT_BG, PF_2, MR_DATUM);
-  // 经纬度
-  char lat[24], lon[24];
-  if (g_vd.gpsFix) {
-    snprintf(lat, sizeof lat, "%s%.4f°", g_vd.gpsLat >= 0 ? "北" : "南",
+  vbGpsText(5, 196, 82, 116, 18, b, FONT_CJK_16,
+            cv ? TFT_WHITE : EXT_DIM, EXT_BG, true);
+  if (g_vd.gpsFix) snprintf(b, sizeof b, "%.1f m", (double)g_vd.gpsAlt);
+  else snprintf(b, sizeof b, "--");
+  vbGpsText(6, 196, 103, 116, 18, b, FONT_CJK_16,
+            g_vd.gpsFix ? TFT_WHITE : EXT_DIM, EXT_BG, true);
+  if (g_vd.gpsFix)
+    snprintf(b, sizeof b, "%s%.4f°", g_vd.gpsLat >= 0 ? "北" : "南",
              fabs(g_vd.gpsLat));
-    snprintf(lon, sizeof lon, "%s%.4f°", g_vd.gpsLon >= 0 ? "东" : "西",
-             fabs(g_vd.gpsLon));
-  } else {
-    snprintf(lat, sizeof lat, "--");
-    snprintf(lon, sizeof lon, "--");
-  }
-  vbGpsLatLonText(lat, lon);
-  // 定位状态 + 卫星用/见 (数据新鲜才显数字, 否则 "--")
-  if (g_vd.gpsFix) vbGpsFixText("定位正常", EXT_GREEN);
-  else vbGpsFixText("未定位", EXT_AMBER);
-  if (fresh) snprintf(b, sizeof b, "%u/%u", g_vd.gpsSats, g_vd.gpsSatsInView);
   else snprintf(b, sizeof b, "--");
-  if (strcmp(b, s_gpsSatsTxt) != 0) {
-    tft.fillRect(114, 180, 70, 20, EXT_CARD);
-    pdText(116, 190, b, fresh ? TFT_WHITE : EXT_DIM, PF_2, ML_DATUM);
-    strncpy(s_gpsSatsTxt, b, sizeof s_gpsSatsTxt - 1);
-    s_gpsSatsTxt[sizeof s_gpsSatsTxt - 1] = 0;
-  }
-  // 信号强度: GSV 最强 SNR 数值 + 5 格信号条 (真实 SNR 分档, 无数据全暗)
-  int snr = (g_vd.gpsSnrMax > 0 && fresh) ? g_vd.gpsSnrMax : -1;
-  if (snr != s_gpsSnrCache) {
-    s_gpsSnrCache = snr;
-    tft.fillRect(214, 180, 34, 20, EXT_CARD);
-    uint16_t col = EXT_DIM;
-    if (snr >= 0) {
-      snprintf(b, sizeof b, "%d", snr);
-      col = snr >= 35 ? EXT_GREEN : snr >= 25 ? EXT_AMBER : EXT_RED;
-    } else snprintf(b, sizeof b, "--");
-    pdText(216, 190, b, col, PF_2, ML_DATUM);
-    int lit = snr < 0 ? 0 : snr < 20 ? 1 : snr < 25 ? 2 : snr < 30 ? 3
-              : snr < 40 ? 4 : 5;
-    const int hh[5] = {4, 8, 12, 16, 20};
-    for (int i = 0; i < 5; i++) {
-      tft.fillRect(250 + i * 10, 178, 7, 20, EXT_CARD);
-      tft.fillRect(250 + i * 10, 198 - hh[i], 7, hh[i],
-                   i < lit ? col : EXT_LINE);
+  vbGpsText(7, 196, 124, 116, 18, b, FONT_CJK_16,
+            g_vd.gpsFix ? TFT_WHITE : EXT_DIM, EXT_BG, true);
+  if (g_vd.gpsFix)
+    snprintf(b, sizeof b, "%s%.4f°", g_vd.gpsLon >= 0 ? "东" : "西",
+             fabs(g_vd.gpsLon));
+  else snprintf(b, sizeof b, "--");
+  vbGpsText(8, 196, 145, 116, 18, b, FONT_CJK_16,
+            g_vd.gpsFix ? TFT_WHITE : EXT_DIM, EXT_BG, true);
+  // 状态卡: 定位状态+类型 / 卫星用见+分星座 / HDOP+信号柱
+  if (g_vd.gpsFix && g_vd.gpsFixTypeValid && g_vd.gpsFixType >= 2)
+    snprintf(b, sizeof b, "定位正常 · %uD", g_vd.gpsFixType);
+  else if (g_vd.gpsFix)
+    snprintf(b, sizeof b, "定位正常");
+  else
+    snprintf(b, sizeof b, "未定位");
+  vbGpsText(9, 12, 185, 92, 16, b, FONT_CJK_12,
+            g_vd.gpsFix ? EXT_GREEN : EXT_AMBER, EXT_CARD, false);
+  // 卫星用/见标签行 + 分星座用星值行 (槽位复用: 标签/值各一槽不够,
+  // 用静态区手动缓存字符串比较)
+  {
+    static char s_satsLabel[32] = "";
+    static char s_constTxt[32] = "";
+    static uint32_t s_satsGen = 0;
+    bool s_satsInit = (s_satsGen == s_gPageGen);
+    char lab[32], con[32];
+    if (fresh) snprintf(lab, sizeof lab, "卫星 用/见 %u/%u", g_vd.gpsSats,
+                        g_vd.gpsSatsInView);
+    else snprintf(lab, sizeof lab, "卫星 用/见 --");
+    if (fresh && g_vd.gpsUsedConstValid)
+      snprintf(con, sizeof con, "GPS%u·北斗%u", g_vd.gpsUsedGps,
+               g_vd.gpsUsedBds);
+    else
+      snprintf(con, sizeof con, "GPS--·北斗--");
+    if (!s_satsInit || strcmp(lab, s_satsLabel) != 0) {
+      tft.fillRect(108, 172, 96, 12, EXT_CARD);
+      vbGpsDrawMixed(108, 173, lab, FONT_CJK_9, EXT_LABEL);
+      strncpy(s_satsLabel, lab, sizeof s_satsLabel - 1);
+      s_satsLabel[sizeof s_satsLabel - 1] = 0;
     }
+    if (!s_satsInit || strcmp(con, s_constTxt) != 0) {
+      tft.fillRect(108, 185, 96, 16, EXT_CARD);
+      vbGpsDrawMixed(108, 187, con, FONT_CJK_12,
+                 (fresh && g_vd.gpsUsedConstValid) ? TFT_WHITE : EXT_DIM);
+      strncpy(s_constTxt, con, sizeof s_constTxt - 1);
+      s_constTxt[sizeof s_constTxt - 1] = 0;
+    }
+    s_satsGen = s_gPageGen;
   }
+  {
+    static char s_hdopTxt[24] = "";
+    static uint8_t s_barsCache[8] = {0xFF};
+    static uint32_t s_hdopGen = 0;
+    bool s_hdopInit = (s_hdopGen == s_gPageGen);
+    char hd[24];
+    uint16_t hdCol = EXT_DIM;
+    if (g_vd.gpsFix && g_vd.gpsHdopValid) {
+      const char* grade = g_vd.gpsHdop <= 1.0f ? "优"
+                          : g_vd.gpsHdop <= 2.0f ? "良"
+                          : g_vd.gpsHdop <= 5.0f ? "一般" : "差";
+      hdCol = g_vd.gpsHdop <= 2.0f ? EXT_GREEN
+              : g_vd.gpsHdop <= 5.0f ? EXT_AMBER : EXT_RED;
+      snprintf(hd, sizeof hd, "%.1f %s", (double)g_vd.gpsHdop, grade);
+    } else snprintf(hd, sizeof hd, "--");
+    if (!s_hdopInit || strcmp(hd, s_hdopTxt) != 0) {
+      tft.fillRect(208, 185, 52, 16, EXT_CARD);
+      vbGpsDrawMixed(208, 187, hd, FONT_CJK_12, hdCol);
+      strncpy(s_hdopTxt, hd, sizeof s_hdopTxt - 1);
+      s_hdopTxt[sizeof s_hdopTxt - 1] = 0;
+    }
+    // 每星 SNR 信号柱 (降序前 8, 高度按 SNR/45, 色分档同旧信号格)
+    uint8_t bars[8] = {0};
+    if (fresh) memcpy(bars, g_vd.gpsSnrBars, sizeof bars);
+    if (!s_hdopInit || memcmp(bars, s_barsCache, sizeof bars) != 0) {
+      memcpy(s_barsCache, bars, sizeof bars);
+      tft.fillRect(262, 184, 48, 16, EXT_CARD);
+      for (int i = 0; i < 8; i++) {
+        int v = bars[i];
+        int h = v > 0 ? 2 + v * 14 / 45 : 3;
+        if (h > 16) h = 16;
+        uint16_t col = v >= 35 ? EXT_GREEN : v >= 25 ? EXT_AMBER
+                       : v > 0 ? EXT_RED : EXT_LINE;
+        tft.fillRect(262 + i * 6, 200 - h, 4, h, col);
+        if (h > 4) tft.fillRect(262 + i * 6, 200 - h, 4, 2, TFT_WHITE);  // 柱顶高光
+      }
+    }
+    s_hdopGen = s_gPageGen;
+  }
+  s_gTxtInit = true;
 }
+
 
 // ============================================================
 // 分发

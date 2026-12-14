@@ -22,8 +22,10 @@
 #include "ui.h"
 #include <Arduino.h>
 #include "esp32-hal-rgb-led.h"  // neopixelWrite (本 core 无 rgbLedWrite)
+#include "config.h"            // 引脚唯一出处 (板级 config.h)
 
-#define RGB_LED_PIN 42
+// 本地名保留, 数值只认 config.h (BUILTIN_LED_GPIO=IO42)。
+#define RGB_LED_PIN BUILTIN_LED_GPIO
 
 static void setLed(uint8_t r, uint8_t g, uint8_t b) {
   // 夜间 80%（跟屏幕同规则），白天 100%
@@ -36,6 +38,10 @@ static void setLed(uint8_t r, uint8_t g, uint8_t b) {
 
 void rgbLedBegin() {
   neopixelWrite(RGB_LED_PIN, 0, 0, 0);  // 先灭，等任务接管
+}
+
+void rgbLedOffNow() {
+  neopixelWrite(RGB_LED_PIN, 0, 0, 0);
 }
 
 void rgbLedTask() {

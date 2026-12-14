@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include "../main/boards/es3n28p-gauge/gauge/clocksrc.h"
+#include "clocksrc.h"  // P1-03: 靠 -I<gauge> 解析, 两种布局通用 (run_tests.sh 已带 -I)
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, name) do { \

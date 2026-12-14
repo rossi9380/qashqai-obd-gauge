@@ -43,9 +43,9 @@ static void dumpGlyph(uint32_t cp) {
 
 int main(int argc, char** argv) {
   (void)argc; (void)argv;
-  // 原 5 不对称字（41/42 号）：海（氵左、右侧密）、晚（日左、免右密）、
+  // 原 5 不对称字（41/42 号）：滔（氵左、右侧密）、晚（日左、免右密）、
   //   慢（忄左、曼右密）、水、温（瓦片标签用字）
-  dumpGlyph(0x6D77);  // 海
+  dumpGlyph(0x6ED4);  // 滔
   dumpGlyph(0x665A);  // 晚
   dumpGlyph(0x6162);  // 慢
   dumpGlyph(0x6C34);  // 水

@@ -25,7 +25,9 @@
 #include <driver/ledc.h>
 #include <esp_heap_caps.h>  // 7-B: heap_caps_get_largest_free_block (PSRAM 最大连续块)
 
-#define BL_PIN 45
+#include "config.h"  // 引脚唯一出处 (板级 config.h)
+// 本地名保留, 数值只认 config.h (DISPLAY_BACKLIGHT_PIN=IO45)。
+#define BL_PIN DISPLAY_BACKLIGHT_PIN
 #define C_PANEL2 rgb565(42, 38, 34)
 #define C_CYAN   rgb565(45, 212, 191)
 #define C_ACCENT rgb565(255, 120, 50)  // 石墨橙 accent
@@ -1351,11 +1353,11 @@ static void updateKingTopBar(bool force) {
   }
   // 车内温度, 右对齐止 x=312; 恢复区 (264,4,48,12) (两页相同)
   // 颜色: 变体页按红字版效果图用白色 (无数据 "--°C" 用灰色 C_DIM);
-  // King 页沿用金色 (不动)。
+  // King 页有效值金色, 无数据整串 "--°C" 同灰 (fix27 美化03: 单位不留黄)。
   char tmp[16];
   if (g_vd.cabinValid) snprintf(tmp, sizeof tmp, "%.0f°C", g_vd.cabinTemp);
   else snprintf(tmp, sizeof tmp, "--°C");
-  uint16_t cabinCol = cyber ? (g_vd.cabinValid ? TFT_WHITE : C_DIM) : C_GOLD;
+  uint16_t cabinCol = g_vd.cabinValid ? (cyber ? TFT_WHITE : C_GOLD) : C_DIM;
   if (force || strcmp(tmp, s_kingCache.cabinStr) != 0) {
     if (cyber) {
       // fix7: 车内温度按原图右对齐止 x308, 擦除走背景矩形恢复。
@@ -1509,14 +1511,15 @@ static void updateKingTiles(bool force) {
                  (unsigned)((uint32_t)rtS % 60));
       else snprintf(val, sizeof val, "--");
       unit[0] = 0;
-      color = KING_EXT_CYAN;
+      color = TFT_WHITE;  // fix27 美化04: 运行青->白 (数值白)
     } else {
       formatTile(kKingRowKind[i], val, sizeof val, unit, sizeof unit, color, valid);
       if (!valid) snprintf(val, sizeof val, "--");
-      // 外部版配色: 电压绿 (异常红), 水温>=105 红, 其余白
+      // fix27 美化04 颜色语义: 数值白/故障红 (电压绿->白, 异常仍红),
+      // 水温>=105 红, 其余白; 绿只给状态正常, 不兼作普通数值色。
       if (kKingRowKind[i] == T_VOLT)
         color = (s_disp.volt >= 12.2f && s_disp.volt <= 15.5f)
-                    ? KING_EXT_GREEN : KING_EXT_RED;
+                    ? TFT_WHITE : KING_EXT_RED;
       else if (kKingRowKind[i] == T_COOLANT)
         color = s_disp.coolant >= 105.0f ? KING_EXT_RED : TFT_WHITE;
       else color = TFT_WHITE;
@@ -1529,11 +1532,13 @@ static void updateKingTiles(bool force) {
     g_draw->fillRoundRect(2, y, 90, 20, 4, KING_EXT_CARD);
     drawCjkSpr(6, y + 4, kKingRowLabel[i], FONT_CJK_12, KING_EXT_LABEL);
     if (kKingRowKind[i] == T_AVG_FUEL) {
-      // fix22: 油耗组缩小一档 (CJK_9) 与标签拉开间距, 不再粘连;
+      // fix22: 油耗组缩小一档 (CJK_9); fix27: fix26 拉丁真宽后
+      // "7.8 L/100km" 63px 左缘 x25 压标签, 去空格 (58px) + 右缘
+      // 延至 x90 (卡内缘), 左缘 x32 与标签 (止 x30) 脱开。
       // 无数据整组灰 (color已dim)。
       char grp[32];
-      snprintf(grp, sizeof grp, "%s L/100km", val);
-      drawCjkSpr(88 - cjkStrWidth(grp, FONT_CJK_9), y + 6, grp,
+      snprintf(grp, sizeof grp, "%sL/100km", val);
+      drawCjkSpr(90 - cjkStrWidth(grp, FONT_CJK_9), y + 6, grp,
                  FONT_CJK_9, color);
     } else if (unit[0]) {
       int vw = cjkStrWidth(val, FONT_CJK_16);
@@ -3290,7 +3295,7 @@ void lunarStr(int y, int m, int d, char* out, size_t n) {  // v17 小智页用 (
   else snprintf(out, n, "农历%s%s", kMonths[lm - 1], kDays[ld - 1]);
 }
 
-// ---------------- 日落 (NOAA 近似公式, 需 GPS 经纬度; 已验) ----------------
+// ---------------- 日落 (NOAA 近似公式, 需 GPS 经纬度; 已验: 北京 2026-12-02 18:02) ----------------
 float sunsetHour(float lat, float lon, int y, int m, int d, float tz) {  // v17 小智页用 (ui.h 声明)
   double Jday = daysFromCivil(y, m, d) + 2440587.5;
   double Jcent = (Jday - 2451545.0) / 36525.0;
@@ -3764,8 +3769,8 @@ static void drawSimplePage(bool force) {
       int cx = (i % 2 == 0) ? 4 : 162;
       int cy = 28 + (i / 2) * 71;
       g_draw->fillRoundRect(cx, cy, 154, 68, 6, SIMPLE_CARD);
-      // 左侧竖条: 第一行青, 其余暗线色 (外部稿原样)
-      g_draw->fillRect(cx, cy + 10, 3, 48, i < 2 ? SIMPLE_CYAN : SIMPLE_LINE);
+      // 左侧竖条: fix27 美化05 亮版A 六格同亮青 (数值超限变色逻辑保留)
+      g_draw->fillRect(cx, cy + 10, 3, 48, SIMPLE_CYAN);
       drawCjkSpr(cx + 10, cy + 6, SIMPLE_CELLS[i].label, FONT_CJK_12, SIMPLE_LABEL);
       int uw = cjkStrWidth(SIMPLE_CELLS[i].unit, FONT_CJK_12);
       drawCjkSpr(cx + 146 - uw, cy + 3, SIMPLE_CELLS[i].unit, FONT_CJK_12, SIMPLE_LABEL);
@@ -4101,7 +4106,7 @@ static void sprInit() {
   // DSP-3: 不再调已删除的自检图函数 (开机不再推 3 秒棋盘图、不阻塞 setup)。
 }
 
-void uiBegin() {
+void uiBegin(bool dark) {
   tft.init();
   tft.invertDisplay(true);  // ES3N28P 面板反色: 上电默认显示即反色, 需开反色翻回正常 (黑底/红区)
   tft.setRotation(1);
@@ -4109,11 +4114,15 @@ void uiBegin() {
   tft.setTextColor(TFT_WHITE, TFT_BLACK);  // 双参: 显式定背景为黑 (与默认一致), 消除最后一个单参调用
   // 背光 IO45 接管 PWM (本版 Arduino core 是旧 LEDC API: 通道 0)
   // TFT_eSPI 初始化后会拉高背光, 这里再接管
+  // P1-01 dark (定时唤醒静默核查): 背光保持 0 且面板随即睡眠,
+  // 全程不亮屏; 睡前 IO45 的 GPIO hold 在静默退出前不释放,
+  // init 期间背光脚亦被 hold 在低, 无闪屏。正常开机照旧全亮。
   ledcSetup(0, 1000, 8);
   ledcAttachPin(BL_PIN, 0);
-  ledcWrite(0, 255);
-  s_curBrightness = 255;
-  s_targetBrightness = 255;
+  ledcWrite(0, dark ? 0 : 255);
+  s_curBrightness = dark ? 0 : 255;
+  s_targetBrightness = dark ? 0 : 255;
+  if (dark) tft.panelSleep(true);
   sprInit();  // Stage 7-B: Sprite 创建 (DSP-3: 棋盘自检图已下线, 开机不再推 3 秒自检图)
   s_pageChangeMs = millis();  // P2-25: 初值 0 会让开机首帧误判"刚切页"、无端画 2 秒药丸
   s_carForce = true;  // 7-B v3: 启动后 GT7 页首帧全量重画。
@@ -4261,6 +4270,17 @@ void uiBacklightOffNow() {
   s_targetBrightness = 0;
   s_curBrightness = 0;
   ledcWrite(0, 0);
+}
+
+// P1-01: LCD 控制器睡眠 (DISPOFF+SLPIN)。背光关后控制器本身
+// 仍耗 mA 级, 睡前/静默核查一并关; 帧缓冲内容保留。
+void uiPanelSleepNow() { tft.panelSleep(true); }
+
+// P1-01: 静默退出正常开机时唤醒面板并整屏重推; 背光目标由
+// main 按昼夜设定后 uiTask 渐变拉起 (不跳变闪屏)。
+void uiPanelWakeNow() {
+  tft.panelSleep(false);
+  uiForceRedraw();
 }
 
 // 7-B: 监听进入离屏过渡: 监听页画进 Sprite -> 一次推送 -> 切回直画。

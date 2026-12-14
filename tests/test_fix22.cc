@@ -26,7 +26,7 @@ static bool exists(const std::string& p) { struct stat st; return stat(p.c_str()
 int main(int argc, char** argv) {
   std::string gauge = argc > 1 ? argv[1] : ".";
   std::string board = argc > 2 ? argv[2] : ".";
-  std::string xz = argc > 3 ? argv[3] : "..";
+  std::string xz = argc > 3 ? argv[3] : "../xiaozhi";
   std::string bridge = readFile(board + "/gauge_bridge.cc");
   std::string bridgeH = readFile(board + "/gauge_bridge.h");
   std::string xzpage = readFile(board + "/gauge_page_xiaozhi.cc");

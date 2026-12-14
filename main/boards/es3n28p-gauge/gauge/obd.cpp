@@ -18,12 +18,9 @@ void uiNoteRawFrame(uint32_t id, uint8_t dlc, const uint8_t* data);
 // 同样只前向声明、不 include ui.h。
 void uiResetDtcBaseline();
 
-#ifndef CAN_TX_PIN
-#define CAN_TX_PIN 14
-#endif
-#ifndef CAN_RX_PIN
-#define CAN_RX_PIN 21
-#endif
+// CAN 引脚只认板级 config.h (CAN_TX_PIN=IO14 / CAN_RX_PIN=IO21),
+// 不再本地兜底定义, 防两处数值漂移。
+#include "config.h"
 
 // ---------------- Mode 01 PID 定义 ----------------
 static float cvRPM   (uint8_t A, uint8_t B) { return (A * 256.0f + B) / 4.0f; }
@@ -65,27 +62,35 @@ static uint8_t s_segFail[3] = {0, 0, 0};
 static uint32_t s_lastRpmOkMs = 0;
 static uint32_t s_lastSpeedOkMs = 0;
 
+// fix26 (Claude fix25b 审计 P1-3): 慢 PID 降频给转速/车速让路。原表合计
+// 需求 46.6 次/秒 (UDS 另 12.3), 超过 loop 供给 (25ms/轮=40 次/秒, 每轮
+// 最多一查), 轮转排队把转速实际刷新拖到 0.6-1.5 秒 (设定 150ms)。
+// 现: 水温/进气/燃油修正/氧传感/lambda/轨压 1s->2s, MAP/点火角 300->500ms,
+// 节气门指令 500ms->1s; UDS 巡航设定/CVT 三油压 2s->5s, 滑差 1s->2s。
+// 合计需求 Mode01 38.9 + UDS 10.6 = 49.5 次/秒 (全支持最坏情形; 实车
+// 支持子集更少)。调度侧转速/车速到期优先 (见 obdTask), 慢项按逾期比例
+// 公平分享剩余轮次, 不再严格交替空转。
 static PidDef2 s_defs[PID_N] = {
   // pid, conv, intervalMs, dest, expLen (1=单字节, 2=双字节)
   {0x0C, cvRPM,     150,  &g_vd.rpm, 2},
   {0x0D, cvSpeed,   150,  &g_vd.speed, 1},
-  {0x05, cvTemp,    1000, &g_vd.coolant, 1},
+  {0x05, cvTemp,    2000, &g_vd.coolant, 1},
   {0x42, cvVolt,    500,  &g_vd.voltage, 2},
-  {0x0B, cvMAP,     300,  &g_vd.mapKpa, 1},
-  {0x0F, cvTemp,    1000, &g_vd.intakeTemp, 1},
-  {0x0E, cvTiming,  300,  &g_vd.timing, 1},
+  {0x0B, cvMAP,     500,  &g_vd.mapKpa, 1},
+  {0x0F, cvTemp,    2000, &g_vd.intakeTemp, 1},
+  {0x0E, cvTiming,  500,  &g_vd.timing, 1},
   {0x11, cvPct,     300,  &g_vd.throttle, 1},
   {0x04, cvPct,     500,  &g_vd.load, 1},
   {0x10, cvMAF,     300,  &g_vd.maf, 2},
   {0x49, cvPct,     300,  &g_vd.pedal, 1},
-  {0x06, cvTrim,    1000, &g_vd.stft, 1},
-  {0x07, cvTrim,    1000, &g_vd.ltft, 1},
-  {0x14, cvO2V,     1000, &g_vd.o2b1, 1},
-  {0x15, cvO2V,     1000, &g_vd.o2b2, 1},
-  {0x4D, cvPct,     500,  &g_vd.thrCmd, 1},
-  {0x34, cvLambda,  1000, &g_vd.lambda_, 2},
+  {0x06, cvTrim,    2000, &g_vd.stft, 1},
+  {0x07, cvTrim,    2000, &g_vd.ltft, 1},
+  {0x14, cvO2V,     2000, &g_vd.o2b1, 1},
+  {0x15, cvO2V,     2000, &g_vd.o2b2, 1},
+  {0x4D, cvPct,     1000, &g_vd.thrCmd, 1},
+  {0x34, cvLambda,  2000, &g_vd.lambda_, 2},
   {0x5E, cvFuelRate,1000, &g_vd.fuelRate, 2},
-  {0x23, cvRailKpa, 1000, &g_vd.railPress, 2},
+  {0x23, cvRailKpa, 2000, &g_vd.railPress, 2},
   {0x2F, cvPct,     5000, &g_vd.fuelLevel, 1},
   {0x46, cvTemp,    5000, &g_vd.ambTemp, 1},
   {0x1F, cvRuntime, 1000, &g_vd.runtimeS, 2},
@@ -123,15 +128,15 @@ static const UdsDef s_uds[] = {
   {0x0204, 0x22, 0x758, 0x778, 5000, 9, 2},   // 右后胎压 (TPMS, 已验证)
   {0x111F, 0x22, 0x7E0, 0x7E8, 2000, 10, 2},  // VVT 机油温 x-50 (ECM, 已验证)
   {0x2079, 0x22, 0x7E0, 0x7E8, 1000, 11, 1},  // 手刹 bit3 / 倒挡 bit6 (ECM)
-  {0x122B, 0x22, 0x7E0, 0x7E8, 2000, 12, 2},  // 巡航设定车速 x*9/160 (ECM, 已验证)
+  {0x122B, 0x22, 0x7E0, 0x7E8, 5000, 12, 2},  // 巡航设定车速 x*9/160 (ECM, 已验证)
   {0x1209, 0x22, 0x7E0, 0x7E8, 500,  13, 2},  // 制动总泵压力 原始值 (ECM, 换算未给出)
-  {0x110A, 0x22, 0x7E1, 0x7E9, 2000, 14, 2},  // 从动轮压力 x*25 kPa (TCM)
-  {0x110B, 0x22, 0x7E1, 0x7E9, 2000, 15, 2},  // 主动轮压力 x*25 kPa (TCM)
-  {0x110E, 0x22, 0x7E1, 0x7E9, 2000, 16, 2},  // 主油压 x*25 kPa (TCM)
+  {0x110A, 0x22, 0x7E1, 0x7E9, 5000, 14, 2},  // 从动轮压力 x*25 kPa (TCM)
+  {0x110B, 0x22, 0x7E1, 0x7E9, 5000, 15, 2},  // 主动轮压力 x*25 kPa (TCM)
+  {0x110E, 0x22, 0x7E1, 0x7E9, 5000, 16, 2},  // 主油压 x*25 kPa (TCM)
   {0x2095, 0x22, 0x7E0, 0x7E8, 5000, 17, 2},  // 机油温度 x*3/4-48 (ECM, 未验证)
   {0x1307, 0x22, 0x7E0, 0x7E8, 5000, 18, 1},  // 空调压缩机 on/off (ECM, 未验证, 暂按 bit0)
   {0x1313, 0x22, 0x7E0, 0x7E8, 5000, 19, 1},  // 冷却风扇 on/off (ECM, 未验证, 暂按 bit0)
-  {0x0001, 0x21, 0x7E1, 0x7E9, 1000, 20, 2},  // 滑差转速 x rpm (Mode 0x21, TCM)
+  {0x0001, 0x21, 0x7E1, 0x7E9, 2000, 20, 2},  // 滑差转速 x rpm (Mode 0x21, TCM)
   {0x0003, 0x21, 0x7E1, 0x7E9, 5000, 21, 4},  // ATF 劣化计数 x (Mode 0x21, TCM; 4 字节: 阈值 210000 超出 16 位)
 };
 static const int UDS_N = sizeof(s_uds) / sizeof(s_uds[0]);
@@ -592,16 +597,18 @@ static void querySupport() {
   Serial.println();
 }
 
-// V-A 修正 2026-12-05: UDS 轮询分支抽出为独立函数 (行为与原 obdTask 内联分支一致),
-// 便于主机测试直接驱动; obdTask 只负责 Mode01/UDS 交替。每调用最多发一个 UDS 查询。
-static void udsPollOnce(uint32_t now) {
-  // UDS 轮询 (慢速, 每个 DID 独立间隔; V-A 状态机: 失败项退出正常轮询)
-  for (int n = 0; n < UDS_N; n++) {
-    s_udsIdx = (s_udsIdx + 1) % UDS_N;
-    if (s_udsState[s_udsIdx] == UDS_UNSUPPORTED) continue;  // 确认不支持: 不再轮询
-    if (s_udsState[s_udsIdx] == UDS_TEMP_DISABLED &&
-        (int32_t)(now - s_udsDisabledUntil[s_udsIdx]) < 0) continue;  // 未到再探时间: 跳过 (有符号差值, 抗 millis 回绕)
-    if (now - s_udsLast[s_udsIdx] < s_uds[s_udsIdx].intervalMs) continue;
+// V-A 修正 2026-12-05: UDS 轮询分支抽出为独立函数, 便于主机测试直接驱动。
+// fix26 P1-3: 拆成资格判定 (udsEligible, 只读不消费) + 执行 (udsPollIdx),
+// obdTask 按逾期比例在慢 Mode01 与 UDS 间统一选一个, 无到期项不空转一轮。
+// 每调用最多发一个 UDS 查询 (CAN 负载口径不变: 每 loop 至多一查)。
+static bool udsEligible(int idx, uint32_t now) {
+  if (s_udsState[idx] == UDS_UNSUPPORTED) return false;  // 确认不支持: 不再轮询
+  if (s_udsState[idx] == UDS_TEMP_DISABLED &&
+      (int32_t)(now - s_udsDisabledUntil[idx]) < 0) return false;  // 未到再探时间 (有符号差值, 抗 millis 回绕)
+  return now - s_udsLast[idx] >= s_uds[idx].intervalMs;
+}
+static void udsPollIdx(int idx, uint32_t now) {
+    s_udsIdx = idx;
     s_udsLast[s_udsIdx] = now;
     uint8_t out[4]; uint8_t outLen = 0;
     UdsResult r = udsQuery(s_uds[s_udsIdx], out, outLen);
@@ -655,12 +662,38 @@ static void udsPollOnce(uint32_t now) {
         Serial.printf("[OBD] UDS %04X fail x3, temp-disabled 30s\n", s_uds[s_udsIdx].did);
       }
     }
-    return;
-  }
 }
 
 // H3: J11 OBD-CAN 固定 500k; 未连上时不要在车上用 250k 发送(错误帧会干扰总线)。
 static const bool kAllowBaudToggle = false;
+
+// fix26 P1-3: 单个 Mode01 PID 查询 + 记账 (原 obdTask 内联体, 行为不变)。
+static void mode01PollIdx(int idx, uint32_t now) {
+  PidInfo& p = s_pids[idx];
+  p.lastPoll = now;
+  uint8_t A, B, raw[4];
+  if (obdQuery(p.pid, A, B, raw)) {
+    float v = s_defs[idx].conv(A, B);
+    p.value = v; p.valid = true; p.failCnt = 0;
+    p.lastOkMs = now;  // 跨文件接口 B: 仅成功读取时刷新 (供里程积分用)
+    // 跨文件接口 A: 仅成功读取时更新, 不在查询发起时更新
+    if (idx == P_RPM) s_lastRpmOkMs = now;
+    else if (idx == P_SPEED) s_lastSpeedOkMs = now;
+    if (s_defs[idx].dest) *s_defs[idx].dest = v;
+  } else {
+    // B14 2026-12-05 数据审计修: 单次超时不再立即打叉 (总线繁忙时偶发超时会让瓦片闪 "--"),
+    // 连续 3 次失败才置 valid=false; 成功一次即清零恢复。
+    // P2-2: 阈值统一为 3; failCnt 递增封顶 250 (防溢出回绕)。
+    if (p.failCnt < 250) p.failCnt++;
+    if (p.failCnt >= 3) p.valid = false;
+  }
+}
+// 该 PID 是否可查 (支持位图门控; 不支持时顺手清 valid, 与原轮转口径一致)。
+static bool pidEligible(int idx, uint32_t now) {
+  PidInfo& p = s_pids[idx];
+  if (s_supportKnown && !s_support[p.pid]) { p.valid = false; return false; }
+  return now - p.lastPoll >= p.intervalMs;
+}
 
 void obdTask() {
   if (s_listenMode) return;  // 监听模式不发 OBD
@@ -717,38 +750,57 @@ void obdTask() {
   }
   g_vd.linked = g_vd.everLinked && (now - s_lastRxMs < 2000);
 
-  // 每 loop 最多发一个查询: Mode01 与 UDS 交替
-  static bool altUds = false;
-  altUds = !altUds;
-  if (altUds) {
-    udsPollOnce(now);
-    return;  // 本轮是 UDS 轮次 (无 UDS 到期时 udsPollOnce 直接返回)
-  }
-  // Mode 01 轮询
-  for (int n = 0; n < PID_N; n++) {
-    s_pollIdx = (s_pollIdx + 1) % PID_N;
-    PidInfo& p = s_pids[s_pollIdx];
-    if (s_supportKnown && !s_support[p.pid]) { p.valid = false; continue; }
-    if (now - p.lastPoll < p.intervalMs) continue;
-    p.lastPoll = now;
-    uint8_t A, B, raw[4];
-    if (obdQuery(p.pid, A, B, raw)) {
-      float v = s_defs[s_pollIdx].conv(A, B);
-      p.value = v; p.valid = true; p.failCnt = 0;
-      p.lastOkMs = now;  // 跨文件接口 B: 仅成功读取时刷新 (供里程积分用)
-      // 跨文件接口 A: 仅成功读取时更新, 不在查询发起时更新
-      if (s_pollIdx == P_RPM) s_lastRpmOkMs = now;
-      else if (s_pollIdx == P_SPEED) s_lastSpeedOkMs = now;
-      if (s_defs[s_pollIdx].dest) *s_defs[s_pollIdx].dest = v;
-    } else {
-      // B14 2026-12-05 数据审计修: 单次超时不再立即打叉 (总线繁忙时偶发超时会让瓦片闪 "--"),
-      // 连续 3 次失败才置 valid=false; 成功一次即清零恢复。
-      // P2-2: 阈值统一为 3; failCnt 递增封顶 250 (防溢出回绕)。
-      if (p.failCnt < 250) p.failCnt++;
-      if (p.failCnt >= 3) p.valid = false;
+  // fix26 P1-3 调度 (每 loop 仍最多一查, CAN 负载上限不变):
+  // 1) 转速/车速到期优先: 两者都到期时查逾期更久的 (同逾期轮换, 防饿死
+  //    另一个)。设定 150ms, 实际刷新 = 150ms + 至多一轮 loop 延迟, 不再
+  //    被 21 个慢 PID + 22 个 UDS 的轮转队列拖到 0.6-1.5 秒。
+  // 2) 其余轮次: 慢 Mode01 与 UDS 统一按逾期比例 (已等/间隔) 选最逾期
+  //    的一个; 无到期项直接返回。原严格交替在 UDS 无到期时整轮空转,
+  //    且慢项轮转等分轮次 (300ms 的节气门和 5s 的油位同频), 现按需求
+  //    比例公平分享: 间隔越短分得轮次越多, 长间隔项不饿死。
+  // 仿真 (全支持最坏, loop 15/25/48ms): 转速/车速平均刷新
+  // 297/1031/2016ms -> 150/150/192ms; 节气门 410/1031/2016 -> 310/432/1072;
+  // 真扭矩最大间隔 48ms loop 下 3.84s < 5s 新鲜门限。见 test_fix26。
+  {
+    static int s_lastFastIdx = -1;
+    int fastIdx = -1;
+    uint32_t fastOverdue = 0;
+    const int kFast[2] = {P_RPM, P_SPEED};
+    for (int i = 0; i < 2; i++) {
+      int idx = kFast[i];
+      if (!pidEligible(idx, now)) continue;
+      uint32_t overdue = (now - s_pids[idx].lastPoll) - s_pids[idx].intervalMs;
+      if (fastIdx < 0 || overdue > fastOverdue ||
+          (overdue == fastOverdue && idx != s_lastFastIdx)) {
+        fastIdx = idx;
+        fastOverdue = overdue;
+      }
     }
-    return;
+    if (fastIdx >= 0) {
+      s_lastFastIdx = fastIdx;
+      mode01PollIdx(fastIdx, now);
+      return;
+    }
   }
+  int bestPid = -1, bestUds = -1;
+  float bestRatio = 1.0f;  // 只选已到期 (比例 >= 1) 者
+  for (int i = 0; i < PID_N; i++) {
+    if (i == P_RPM || i == P_SPEED) continue;  // 快项已在上面处理
+    if (!pidEligible(i, now)) continue;
+    float ratio = (float)(now - s_pids[i].lastPoll) / (float)s_pids[i].intervalMs;
+    if (ratio > bestRatio || (ratio == bestRatio && bestPid < 0 && bestUds < 0)) {
+      bestRatio = ratio; bestPid = i; bestUds = -1;
+    }
+  }
+  for (int i = 0; i < UDS_N; i++) {
+    if (!udsEligible(i, now)) continue;
+    float ratio = (float)(now - s_udsLast[i]) / (float)s_uds[i].intervalMs;
+    if (ratio > bestRatio) {
+      bestRatio = ratio; bestUds = i; bestPid = -1;
+    }
+  }
+  if (bestPid >= 0) { s_pollIdx = bestPid; mode01PollIdx(bestPid, now); }
+  else if (bestUds >= 0) udsPollIdx(bestUds, now);
 }
 
 bool obdIsSupported(uint8_t pid) {

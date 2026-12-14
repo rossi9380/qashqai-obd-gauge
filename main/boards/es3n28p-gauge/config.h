@@ -5,7 +5,7 @@
 // ============================================================
 // 二期合一板：es3n28p-gauge
 // 硬件：LCDWiki ES3N28P（ESP32-S3 N16R8，ILI9341 320x240，ES8311）
-// 硬件与同款 LCDWiki 面板一致，引脚与仪表一致；本板不改任何现有板引脚。
+// 与同款触屏同款硬件，引脚与阶段 5 仪表一致；本板不改任何现有板引脚。
 // ============================================================
 
 #include <driver/gpio.h>
@@ -23,7 +23,7 @@
 #define AUDIO_CODEC_I2C_SDA_PIN  GPIO_NUM_16
 #define AUDIO_CODEC_ES8311_ADDR  ES8311_CODEC_DEFAULT_ADDR
 // 编解码器 PA 引脚：本板功放使能由板子 InitializeAudioPaEnable() 单独拉 GPIO1，
-// 编解码器侧不另控（传 NC）。
+// 编解码器侧不另控（与 quandong 板一致，传 NC）。
 #define AUDIO_CODEC_PA_PIN         GPIO_NUM_NC
 
 // GPIO1 拉低用于使能板载音频功放

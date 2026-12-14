@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
         "netfetch.cpp has exactly 1 SetHomeSnapshot backfill call (fix21 failure retains)");
   CHECK(contains(netfetchCpp, "GaugeBridge::GetInstance().SetHomeSnapshot(h);  // 二期 A 组"),
         "netfetch success path backfills home snapshot");
-  CHECK(contains(netfetchCpp, "home not configured or fetch failed, keep last snapshot"),
+  CHECK(contains(netfetchCpp, "hub fetch failed, keep last snapshot, retry 15s"),
         "netfetch failure path retains last snapshot (fix21)");
   CHECK(contains(bridgeCc, "if (h.hasLivingTemp)"),
         "home_status gates living_temp_c on hasLivingTemp");

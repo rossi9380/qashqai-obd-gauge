@@ -103,8 +103,8 @@ int main() {
   const uint16_t bgs[6] = {0x0000, rgb565(255, 121, 49), rgb565(255, 0, 0),
                            0xFFFF, 0x8410, rgb565(40, 36, 34)};
   const char* bgNames[6] = {"black", "orange", "red", "white", "gray", "dark"};
-  // 测试字串：海水温（宽字）+ GPS信息（窄字 ASCII 混排，G/P/S 8px + 信/息 16px）
-  const uint32_t cpsWide[3] = {0x6D77, 0x6C34, 0x6E29};
+  // 测试字串：滔水温（宽字）+ GPS信息（窄字 ASCII 混排，G/P/S 8px + 信/息 16px）
+  const uint32_t cpsWide[3] = {0x6ED4, 0x6C34, 0x6E29};
   const uint32_t cpsMixed[5] = {0x0047, 0x0050, 0x0053, 0x4FE1, 0x606F};
   for (int bi = 0; bi < 6; bi++) {
     SimTarget direct, sprite;
@@ -129,8 +129,8 @@ int main() {
                      (unsigned)direct.logical(fx, fy), (unsigned)sprite.logical(fx, fy));
     printf("\n");
     CHECK(diff == 0, "dual path identical pixels");
-    // a=15 的像素确为纯前景（白），a=0 的像素确为底色（取海字形内各一像素核对）
-    const CjkGlyph4* g = cjkFind4(FONT_GRAY4_16, 0x6D77);
+    // a=15 的像素确为纯前景（白），a=0 的像素确为底色（取滔字形内各一像素核对）
+    const CjkGlyph4* g = cjkFind4(FONT_GRAY4_16, 0x6ED4);
     int solidX = -1, solidY = -1, emptyX = -1, emptyY = -1;
     for (int yy = 0; yy < 16 && (solidX < 0 || emptyX < 0); yy++) {
       for (int xx = 0; xx < g->w; xx++) {
@@ -151,8 +151,8 @@ int main() {
     direct.fill(0x0000);
     sprite.fill(0x0000);
     // 右下角：x=312,y=232，16x16 字形只有左上 8x8 在屏内
-    direct.drawGlyph4(312, 232, 0x6D77, 0xFFFF);
-    sprite.drawGlyph4(312, 232, 0x6D77, 0xFFFF);
+    direct.drawGlyph4(312, 232, 0x6ED4, 0xFFFF);
+    sprite.drawGlyph4(312, 232, 0x6ED4, 0xFFFF);
     // 左上角贴边
     direct.drawGlyph4(0, 0, 0x6C34, 0xFFFF);
     sprite.drawGlyph4(0, 0, 0x6C34, 0xFFFF);
@@ -175,7 +175,7 @@ int main() {
   {
     SimTarget t;
     t.fill(0x0000);
-    const CjkGlyph4* g = cjkFind4(FONT_GRAY4_16, 0x6D77);
+    const CjkGlyph4* g = cjkFind4(FONT_GRAY4_16, 0x6ED4);
     // 取一个中间 alpha 像素（0<a<15）与一个 a=15 像素的位置
     int midX = -1, midY = -1, midA = 0, solidX = -1, solidY = -1;
     for (int yy = 0; yy < 16 && (midX < 0 || solidX < 0); yy++) {
@@ -188,11 +188,11 @@ int main() {
       }
     }
     CHECK(midX >= 0, "found intermediate-alpha pixel in glyph");
-    t.drawGlyph4(100, 100, 0x6D77, 0xFFFF);
+    t.drawGlyph4(100, 100, 0x6ED4, 0xFFFF);
     uint16_t r1mid = t.logical(midX, midY);
     uint16_t r1solid = t.logical(solidX, solidY);
     // 第二次绘制（不恢复背景）：中间像素应向白漂移，实色像素不变
-    t.drawGlyph4(100, 100, 0x6D77, 0xFFFF);
+    t.drawGlyph4(100, 100, 0x6ED4, 0xFFFF);
     uint16_t r2mid = t.logical(midX, midY);
     uint16_t r2solid = t.logical(solidX, solidY);
     printf("[double-draw] mid a=%d: R1=0x%04X R2=0x%04X (drift=%s)\n", midA,
@@ -202,9 +202,9 @@ int main() {
     // 恢复背景再画：与第一次逐像素一致（幂等）
     SimTarget fresh;
     fresh.fill(0x0000);
-    fresh.drawGlyph4(100, 100, 0x6D77, 0xFFFF);
+    fresh.drawGlyph4(100, 100, 0x6ED4, 0xFFFF);
     t.fill(0x0000);
-    t.drawGlyph4(100, 100, 0x6D77, 0xFFFF);
+    t.drawGlyph4(100, 100, 0x6ED4, 0xFFFF);
     int fx = -1, fy = -1;
     int diff = frameDiff(t, fresh, &fx, &fy);
     printf("[restore-redraw] diff vs fresh first draw: %d\n", diff);

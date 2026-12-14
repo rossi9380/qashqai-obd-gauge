@@ -20,7 +20,7 @@ struct RleImg;  // assets.h 定义；drawRle 声明只需前置声明
 
 TFT_eSPI& uiTft();  // 供 pagedraw/gt7themes 共用同一块屏
 
-void uiBegin();
+void uiBegin(bool dark = false);  // dark=true: 静默核查暗启动 (背光 0 + 面板睡眠, 不亮屏)
 void uiTask();            // 每 loop 调用: 插值 + 重画当前页
 void uiSetPage(uint8_t p);
 void uiNextPage();
@@ -32,6 +32,8 @@ bool uiFarewellActive();
 void uiCancelFarewell();  // 取消告别屏 (启动/熄火边沿调, 清 s_farewell, P1-21)
 void uiSetBrightness(uint8_t v);  // 背光目标 0-255 (IO45 PWM)
 void uiBacklightOffNow();         // fix23: 立即关背光 (深度休眠睡前, 不走渐变)
+void uiPanelSleepNow();           // P1-01: LCD 控制器 DISPOFF+SLPIN (睡前/静默核查)
+void uiPanelWakeNow();            // P1-01: SLPOUT+DISPON+整屏重推 (静默退出正常开机)
 void uiSampleHistory();   // 每 100ms 采一次曲线历史 (main 调)
 
 // P2-24 (分支 a): 监听页原始帧环喂入 (定义在 ui.cpp; obd.cpp canListenTask 收帧后调)。
