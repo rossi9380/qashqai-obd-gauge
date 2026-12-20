@@ -12,13 +12,14 @@
 #include "icons_gt3.h"  // GT3 中部状态图标 12x12 RLE (用户抠图转换, 见 icons_gt3.h 头注)
 #include <algorithm>  // 二期：std::min（Arduino min 宏会污染标准库，不用宏）
 #include <math.h>
+#include <string.h>
 
 static TFT_eSPI& tft = uiTft();
 
 #define RPM_MAX 8000
 #define REDLINE_RPM 6500
-#define SHIFT_RPM 4500
 #define REDLINE_PCT 81  // 6500/8000
+#define SHIFT_RPM 4500
 
 // ---------------- OBD -> GT7 状态 ----------------
 // DSP-1 (P1-37): 自检演示值只读出口 (定义在 ui.cpp B 段, 原型不进 ui.h——

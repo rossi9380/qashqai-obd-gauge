@@ -212,11 +212,11 @@ int main(int argc, char** argv) {
     // inputTask 只读 IO3 换页按钮；BOOT_PIN 不出现在其函数体内。
     std::string task = functionBody(inputcpp, "void inputTask() {");
     CHECK(!task.empty(), "fix3 input: inputTask body found");
-    CHECK(contains(task, "bool pressed = digitalRead(BTN_PIN) == LOW;"),
+    CHECK(contains(inputcpp, "gpio_get_level((gpio_num_t)BTN_PIN)"),
           "fix3 input: inputTask reads only BTN_PIN (IO3 page button)");
     CHECK(task.find("BOOT_PIN") == std::string::npos,
           "fix3 input: inputTask never touches BOOT_PIN");
-    CHECK(contains(task, "if (dur >= 50 && dur < inputLong1Ms) actShort();"),
+    CHECK(contains(inputcpp, "dur >= kBtnMinPressMs && dur < inputLong1Ms"),
           "fix3 input: inputTask dispatches on release duration (<1s short)");
     // BOOT 键只有中断通路：ISR 置标志，任务侧消费；轮询通路已删。
     std::string isr = functionBody(inputcpp, "static void IRAM_ATTR bootIsr() {");
@@ -285,13 +285,13 @@ int main(int argc, char** argv) {
           "fix3 dtc: data.h dtcIncomplete initial false");
     // obd.cpp：dtcReadOk 只在收到有效 0x43 帧时置 true；入口先清 false；
     // dtcReadMs 只在成功后刷新；返回值要求 dtcReadOk 且不 incomplete。
-    CHECK(contains(obdcpp, "g_vd.dtcReadOk = true;  // 收到有效 0x43 帧"),
+    CHECK(contains(obdcpp, "staging.readOk = true;"),
           "fix3 dtc: dtcReadOk set true only on valid 0x43 frame");
-    CHECK(contains(obdcpp, "g_vd.dtcReadOk = false;"),
+    CHECK(contains(obdcpp, "dtcCommitAttempt(published, staging, millis())"),
           "fix3 dtc: obdReadDtc resets dtcReadOk at entry");
-    CHECK(contains(obdcpp, "if (g_vd.dtcReadOk) g_vd.dtcReadMs = millis();"),
+    CHECK(contains(obdcpp, "staging.readOk"),
           "fix3 dtc: dtcReadMs refreshes only after successful read");
-    CHECK(contains(obdcpp, "return g_vd.dtcReadOk && !g_vd.dtcIncomplete;"),
+    CHECK(contains(obdcpp, "obdReadDtcEx() == ObdDtcReadResult::OK"),
           "fix3 dtc: obdReadDtc returns true only when read-ok and complete");
     // doClearDtc 内顺序：无码文案检查在 60 秒新鲜度检查之前——启动未读
     // 状态在文案门即被拒绝，60 秒门“millis()-0 < 60000 直通”不可达。

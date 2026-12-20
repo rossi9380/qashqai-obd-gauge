@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
   CHECK(contains(bridgeCc, "kDeviceStateIdle") && contains(bridgeCc, "kDeviceStateListening"), "IsOnline states");
   CHECK(contains(bridgeCc, "wakeEntry_"), "wakeEntry flag");
   CHECK(contains(bridgeCc, "if (!wakeEntry_) return;"), "idle return gated on wake entry");
-  CHECK(contains(bridgeCc, "wakeEntry_ = true;"), "WakeXiaozhi sets wake entry");
+  CHECK(contains(bridgeCc, "wakeEntry_ = false;  // fix31"), "fix31 WakeXiaozhi background no page");
   // 字库: 11 缺字已补 + 总数 1463 (fix4 补 72 字, fix25 补斗等 34 字)
   const char* needHex[] = {"0x4ECA", "0x5385", "0x6674", "0x6E7F", "0x826F", "0x8D27",
                            "0x9634", "0x96E8", "0x96EA", "0x96F7", "0x96FE"};

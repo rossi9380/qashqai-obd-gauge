@@ -826,6 +826,7 @@ static void vbArcDynamic() {
   // fix8 用户令: 档位加大 (font4 x2) 居中 (槽 232,88,60,52, 中心 (262,114)),
   // 颜色 P 红 / R 橙 / N 绿 / D 蓝 / L 白, 无信号 -- 灰色。
   {
+    char gsBuf[8];
     const char* gs = "--";
     uint16_t gearCol = C_DIM;
     if (canbusHeard(0x41F) && g_bc.gear >= 0) {
@@ -1130,7 +1131,12 @@ static void vbArc2Dynamic() {
   vbArc2CoolBar();
   // --- 中央大车速 (km/h, 原图中心 (148,131); fix13 按速度变色, 同 Arc 页分档) ---
   vbPidStr(P_SPEED, "%.0f", b, sizeof b);
-  pdVal(VB_S_ARC2_SPD, 110, 107, 76, 38, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);  // fix19 框高48->38, 不再擦掉下方 km/h (原裁切根因)
+  pdVal(VB_S_ARC2_SPD, 110, 107, 76, 38, b, vbSpeedColor(), C_BG, PF_6, MC_DATUM);  // fix19 框高48->38
+  // fix30 标签遮盖: PF_6 字形高约48px, MC 居中后字形背景填到
+  // y≈150, 擦掉下方 km/h 的 k/h 上伸部 (实渲 km/h 像 km/n)。
+  // 车速重画后把标签画回上层 (位置/字体/颜色不变)。
+  drawCjkSpr(148 - cjkStrWidth("km/h", FONT_CJK_12) / 2, 146, "km/h",
+             FONT_CJK_12, TFT_WHITE);
   // --- RPM 数字框 (琥珀色数字, 原图框内; fix19 PF_2 放大 PF_4,
   // 值框 y131..157 在框 118..160 内) ---
   vbPidStr(P_RPM, "%.0f", b, sizeof b);
@@ -1146,6 +1152,7 @@ static void vbArc2Dynamic() {
   // 走 pdVal 槽: 缓存含文本+颜色, 整页重建 force 时 drawPage 已 pdValReset,
   // 档位未变也必重画, 无 fix12 同病。) ---
   {
+    char gsBuf[8];
     const char* gs = "--";
     uint16_t gearCol = C_DIM;
     if (canbusHeard(0x41F) && g_bc.gear >= 0) {
@@ -1274,7 +1281,10 @@ static void vbHealthDynamic() {
   // 2026-12-11 fix3 MIL 门控: 故障红字只按 PID 0x01 byte A bit7 (obdMilOn())。
   // MIL 位 0 但有存码时显"有存码"白字 (不报警、不亮红); 码数只在诊断页显示。
   const int y3 = ys[2];
-  if (g_vd.dtcReadOk && !g_vd.dtcIncomplete) {
+  // fix30: 旧故障码新鲜度门 (与 GT7 图标/清码同口径 60s):
+  // 超过 60s 未成功重读的码集只显"未知", 不拿旧码定性。
+  if (g_vd.dtcReadOk && !g_vd.dtcIncomplete &&
+      (uint32_t)(millis() - g_vd.dtcReadMs) < 60000) {
     if (g_vd.dtcCount == 0)
       vbHealthStatusText(0, xs[0], y3, "无故障", TFT_WHITE);
     else if (obdMilOn()) {
@@ -1823,6 +1833,7 @@ static void vbTachDynamic() {
         arc2PidOk(P_PEDAL) ? TFT_WHITE : C_DIM, TACH_BG, PF_FS12, TR_DATUM);
   // 档位样式 (fix10: 与 Arc 原页一致 P红/R橙/N绿/D蓝/L白/无信号灰;
   // fix11: 用户令稍微小一点, PF_FS18 减小一档 PF_FS12, 颜色/位置不变)
+  char gsBuf[12];
   const char* gs = "--";
   uint16_t gearCol = C_DIM;
   if (canbusHeard(0x41F) && g_bc.gear >= 0) {

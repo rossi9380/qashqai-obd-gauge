@@ -806,6 +806,21 @@ void AudioService::EnableDeviceAec(bool enable) {
 void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) { callbacks_ = callbacks; }
 
 void AudioService::PlaySound(const std::string_view& ogg) {
+    // fix28 crash guard: prompt sounds are optional; never let a null
+    // codec, empty asset, or low internal heap turn into an abort
+    // (bad_alloc in demuxer/packet payloads). Skip + log instead.
+    if (!codec_ || ogg.empty()) {
+        ESP_LOGW(TAG, "fix28 PlaySound skipped codec=%p size=%u", (void*)codec_,
+                 (unsigned)ogg.size());
+        return;
+    }
+    const size_t int_largest =
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (int_largest < 8192) {
+        ESP_LOGW(TAG, "fix28 PlaySound skipped low heap largest=%u",
+                 (unsigned)int_largest);
+        return;
+    }
     if (!codec_->output_enabled()) {
         esp_timer_stop(audio_power_timer_);
         esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);

@@ -39,7 +39,28 @@ DsError dsLastError(void);            // 最近一次失败的原因 (成功后�
 uint32_t dsErrorCount(DsError e);     // 该原因累计失败次数 (NONE/非法枚举返回 0)
 uint8_t dsFailCount(void);  // DS18B20 当前连续失败次数 (0=新鲜或已清 valid, 1-2=正显保持旧值)
 
-// 轨迹点 (遥测页用, 只留本趟, PSRAM)
+// fix29 A组: GPS 跳点门控参数 (里程积分用, sensors.cpp)。
+// 单步位移上限 = 时间间隔 x 合理最高速 + 余量: 60m/s=216km/h 已高于
+// 本车极速, 30m 余量覆盖两端定位误差; 超限判跳点, 不计里程、不更新
+// 锚点。HDOP 已解析 (GGA 字段 8): 有效且 >5 (精度差) 时本笔定位不进
+// 里程/锚点; HDOP 无效 (无 GGA/已过期清 valid) 时不凭空否决真实定位,
+// 只靠速度门控。被拒定位若自成一条合理轨迹持续 >=4 秒 (锚点已错/
+// 定位整体偏移), 只重建锚点不补计跳跃距离 (宁少计, 不编里程)。
+static constexpr double GPS_STEP_MAX_SPEED_MPS = 60.0;
+static constexpr double GPS_STEP_MARGIN_M = 30.0;
+static constexpr float GPS_HDOP_MAX_FOR_TRIP = 5.0f;
+static constexpr uint32_t GPS_JUMP_REANCHOR_MS = 4000;
+// fix30: <=90m 单点尖峰门。速度门 60m/s+30m 余量在 1Hz 下放行
+// 90m 单步, 一笔尖峰去+回各计一次虚增 ~180m。步长明显超过
+// 车速预期 (max(OBD,GPS 速度)x间隔+15m, 且 >20m) 时先扣住一笔
+// 不计、不动锚点: 下一笔回到原轨迹=尖峰丢弃按弦长计; 下一笔
+// 与扣住点衔接=真位移 (隧道出口等) 按锚点弦长计。宁少计一秒,
+// 不编尖峰里程。
+static constexpr double GPS_SPIKE_MIN_M = 20.0;
+static constexpr double GPS_SPIKE_MARGIN_M = 15.0;
+
+// 轨迹点 (遥测页用, 只留本趟, PSRAM)。fix29 A组: 600 点满后隔点抽稀
+// (保留全程形状, 最近轨迹仍按原间隔记录) 继续记, 不再停记。
 struct TrackPt { float lat, lon; uint8_t spd; };
 extern TrackPt* g_track;
 extern uint16_t g_trackN;

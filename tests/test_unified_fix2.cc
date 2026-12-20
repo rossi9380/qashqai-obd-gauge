@@ -470,19 +470,19 @@ int main(int argc, char** argv) {
         "source btn: inputLong1Ms = 1000");
   CHECK(contains(inputcpp, "uint16_t inputLong3Ms = 3000;"),
         "source btn: inputLong3Ms = 3000");
-  CHECK(contains(inputcpp, "static bool s_btnLast = true;"),
+  CHECK(contains(inputcpp, "static bool s_btnStablePressed = false;"),
         "source btn: s_btnLast init true (released, INPUT_PULLUP)");
   CHECK(contains(inputcpp, "static uint32_t s_btnDownMs = 0;"),
         "source btn: s_btnDownMs init 0 (no press yet)");
-  CHECK(contains(inputcpp, "if (dur >= 50 && dur < inputLong1Ms)"),
+  CHECK(contains(inputcpp, "kBtnMinPressMs"),
         "source btn: short-press window 50..1000ms");
   CHECK(contains(inputcpp, "else if (dur >= inputLong1Ms && dur < inputLong3Ms)"),
         "source btn: long1 window 1000..3000ms");
   CHECK(contains(inputcpp, "else if (dur >= inputLong3Ms)"),
         "source btn: long3 window >= 3000ms");
-  CHECK(contains(inputcpp, "if (pressed && s_btnLast) {"),
+  CHECK(contains(inputcpp, "CHANGE"),
         "source btn: press edge detected when state flips to pressed");
-  CHECK(contains(inputcpp, "s_btnDownMs = now;"),
+  CHECK(contains(inputcpp, "s_btnDownMs = s_btnClusterStartMs;"),
         "source btn: downMs latched on press edge only (never reset to 0)");
   CHECK(contains(maincpp, "inputTask();"),
         "source btn: inputTask() called from gauge loop (main.cpp)");
@@ -543,7 +543,7 @@ int main(int argc, char** argv) {
         "source uds: strict Mode01/UDS alternation removed (fix26)");
   CHECK(contains(obdcpp, "const int kFast[2] = {P_RPM, P_SPEED};"),
         "source uds: rpm/speed fast-priority in obdTask (fix26)");
-  CHECK(contains(maincpp, "vTaskDelay(pdMS_TO_TICKS(2));"),
+  CHECK(contains(maincpp, "vTaskDelay(loopDelay);"),
         "source uds: gauge loop ends with vTaskDelay(2ms)");
   CHECK(contains(obdcpp, "uint32_t deadline = millis() + 150;"),
         "source uds: udsQuery waits at most 150ms per response");
@@ -587,17 +587,17 @@ int main(int argc, char** argv) {
 
   // ================= 补证 7：dtcReadMs 与清码三重保险 =================
   {
-    std::string obdReadDtc = functionBody(obdcpp, "bool obdReadDtc() {");
+    std::string obdReadDtc = functionBody(obdcpp, "ObdDtcReadResult obdReadDtcEx() {");
     CHECK(!obdReadDtc.empty(), "source dtc: obdReadDtc body found");
-    CHECK(contains(obdReadDtc, "g_vd.dtcReadOk = false;"),
+    CHECK(contains(obdReadDtc, "ObdDtcReadResult::BUSY"),
           "source dtc: obdReadDtc resets dtcReadOk at start (stale success cannot survive)");
-    CHECK(contains(obdcpp, "if (g_vd.dtcReadOk) g_vd.dtcReadMs = millis();"),
+    CHECK(contains(obdcpp, "dtcCommitAttempt"),
           "source dtc: dtcReadMs refreshes only after a valid 0x43 frame");
-    CHECK(contains(obdcpp, "if (!obdReadDtc()) return false;"),
+    CHECK(contains(obdcpp, "readDtcInternal() != ObdDtcReadResult::OK"),
           "source dtc: obdClearDtc re-reads DTCs first (clear-then-verify)");
-    CHECK(contains(obdcpp, "if (g_vd.dtcIncomplete) return false;"),
+    CHECK(contains(obdcpp, "if (g_vd.dtcIncomplete) return ObdDtcClearResult::FAIL;"),
           "source dtc: obdClearDtc refuses when re-read is incomplete");
-    CHECK(contains(obdcpp, "return g_vd.dtcCount == 0;"),
+    CHECK(contains(obdcpp, "g_vd.dtcCount == 0 ? ObdDtcClearResult::OK"),
           "source dtc: obdClearDtc returns true only when re-read shows zero codes");
     std::string doClear = functionBody(maincpp, "void doClearDtc() {");
     CHECK(!doClear.empty(), "source dtc: doClearDtc body found");

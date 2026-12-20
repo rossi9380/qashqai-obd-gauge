@@ -14,6 +14,7 @@
 #include "websocket_protocol.h"
 
 #include <driver/gpio.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
@@ -340,7 +341,7 @@ void Application::HandleNetworkConnectedEvent() {
             return;
         }
 
-        xTaskCreate(
+        BaseType_t created = xTaskCreate(
             [](void* arg) {
                 Application* app = static_cast<Application*>(arg);
                 app->ActivationTask();
@@ -348,6 +349,39 @@ void Application::HandleNetworkConnectedEvent() {
                 vTaskDelete(NULL);
             },
             "activation", 4096 * 2, this, 2, &activation_task_handle_);
+        if (created != pdPASS) {
+            // fix30: 创建失败 (堆不足) 时旧实现状态卡在 Activating,
+            // 后续网络事件因状态不在 Starting/WifiConfiguring 永不
+            // 重试, 小智永久离线。恢复到 WifiConfiguring (状态机
+            // 允许 Activating->WifiConfiguring) 并延时自重试:
+            // Schedule 回主循环后若仍无任务则再走一遍连接处理。
+            ESP_LOGE(TAG, "fix30 activation task create failed, will retry");
+            activation_task_handle_ = nullptr;
+            SetDeviceState(kDeviceStateWifiConfiguring);
+            // 5 秒后重试 (堆可能随其他任务释放恢复); 定时器回调
+            // 只 Schedule 回主循环, 不在 esp_timer 任务里改状态。
+            static esp_timer_handle_t s_actRetryTimer = nullptr;
+            if (s_actRetryTimer == nullptr) {
+                esp_timer_create_args_t args = {};
+                args.callback = [](void* arg) {
+                    Application* app = static_cast<Application*>(arg);
+                    app->Schedule([app]() {
+                        if (app->activation_task_handle_ == nullptr &&
+                            app->GetDeviceState() ==
+                                kDeviceStateWifiConfiguring) {
+                            app->HandleNetworkConnectedEvent();
+                        }
+                    });
+                };
+                args.arg = this;
+                args.name = "act_retry";
+                esp_timer_create(&args, &s_actRetryTimer);
+            }
+            if (s_actRetryTimer != nullptr) {
+                esp_timer_stop(s_actRetryTimer);
+                esp_timer_start_once(s_actRetryTimer, 5 * 1000 * 1000);
+            }
+        }
     }
 
     // Update the status bar immediately to show the network state
@@ -378,7 +412,13 @@ void Application::HandleActivationDoneEvent() {
     SystemInfo::PrintHeapStats();
     SetDeviceState(kDeviceStateIdle);
 
-    has_server_time_ = ota_->HasServerTime();
+    // fix28: ota_ may be null if activation raced a reset/retry; never
+    // deref unchecked (car + fast MiFi activation rebooted right after
+    // the success chime). Degrade to no server time instead of crashing.
+    has_server_time_ = ota_ ? ota_->HasServerTime() : false;
+    ESP_LOGI(TAG, "fix28 activation done heap int free=%u min=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 
     // Protocol start may have already raised MAIN_EVENT_ERROR. Do not replace
     // that alert with the "ready" UI/sound — the main loop can process both
@@ -386,9 +426,12 @@ void Application::HandleActivationDoneEvent() {
     const bool has_error = !last_error_message_.empty();
     if (!has_error) {
         auto display = Board::GetInstance().GetDisplay();
-        std::string message = std::string(Lang::Strings::VERSION) + ota_->GetCurrentVersion();
-        display->ShowNotification(message.c_str());
-        display->SetChatMessage("system", "");
+        if (display) {
+            std::string message = std::string(Lang::Strings::VERSION) +
+                                  (ota_ ? ota_->GetCurrentVersion() : std::string());
+            display->ShowNotification(message.c_str());
+            display->SetChatMessage("system", "");
+        }
     }
 
     // Release OTA object after activation is complete
@@ -396,12 +439,10 @@ void Application::HandleActivationDoneEvent() {
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
 
-    if (!has_error) {
-        Schedule([this]() {
-            // Play the success sound to indicate the device is ready
-            audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
-        });
-    }
+    // fix28 (user order 2026-12-14): no online/success chime. It was
+    // both too loud in the reboot loop and an allocation burst
+    // (OggDemuxer + packet payloads) at the exact moment activation
+    // completes under ECU/gauge load. Voice/TTS playback unchanged.
 }
 
 void Application::ActivationTask() {

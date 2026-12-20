@@ -39,6 +39,22 @@ static uint32_t s_lastGpsFixMs = 0;
 static double s_savedLat = 0, s_savedLon = 0;
 static bool s_savedHaveFix = false;
 static bool s_wasListenGps = false;  // gpsTask 上一轮是否在监听模式
+// fix29 A组: 跳点门控状态。s_prev* = 上一笔被接受的定位 (单步合理性
+// 基准, 每笔合理定位都更新, 与只在 >5m 时更新的里程锚点 s_last* 分开);
+// s_cand* = 被拒定位组成的候选轨迹 (末点/起始时刻), 持续合理满
+// GPS_JUMP_REANCHOR_MS 后只重建锚点、不补计跳跃距离。
+static double s_prevLat = 0, s_prevLon = 0;
+static uint32_t s_prevMs = 0;
+static double s_candLat = 0, s_candLon = 0;
+static uint32_t s_candMs = 0;       // 候选轨迹末点时刻
+static uint32_t s_candSinceMs = 0;  // 候选轨迹起始时刻
+static bool s_candActive = false;
+static void gpsClearJumpCand() { s_candActive = false; }
+// fix30 尖峰扣住点 (见 sensors.h GPS_SPIKE_*): 只扣一笔, 下一笔裁决。
+static double s_pendLat = 0, s_pendLon = 0;
+static uint32_t s_pendMs = 0;
+static bool s_pendActive = false;
+static void gpsClearPend() { s_pendActive = false; }
 
 // GPS-FIX 2026-12-08: NMEA 接收统计 (GPSSTAT 命令 / 诊断页 D6 行用)。
 // 区分"模块没接/没数据" (rxOk==0) 与"有数据但没定位" (rxOk 在涨、fix=false)。
@@ -484,6 +500,38 @@ static double haversineKm(double lat1, double lon1, double lat2, double lon2) {
   return 2 * R * asin(sqrt(a));
 }
 
+// fix29 A组: 单步位移是否合理 (时间间隔 x 合理最高速 + 余量)。
+static bool gpsStepPlausible(double distM, uint32_t dtMs) {
+  return distM <= GPS_STEP_MAX_SPEED_MPS * ((double)dtMs / 1000.0) +
+                      GPS_STEP_MARGIN_M;
+}
+// fix29 A组: 把一笔被拒定位喂给候选轨迹。与候选末点衔接合理则延续
+// (起始时刻不变), 不衔接则以本笔重启候选; 候选持续合理满
+// GPS_JUMP_REANCHOR_MS 判锚点已错/定位整体偏移, 以当前定位重建
+// 锚点与 prev 并返回 true —— 只重建, 跳跃距离永不补计入 tripKm。
+// 候选存在期间, 即使锚点时间间隔变长使速度门控"追上"跳点距离,
+// 也不得把跳点当真实位移计入 (由调用方先走候选分支保证)。
+static bool gpsJumpCandFeed(uint32_t nowMs) {
+  if (s_candActive) {
+    double dCandM = haversineKm(s_candLat, s_candLon, g_vd.gpsLat,
+                                g_vd.gpsLon) * 1000.0;
+    if (gpsStepPlausible(dCandM, nowMs - s_candMs)) {
+      s_candLat = g_vd.gpsLat; s_candLon = g_vd.gpsLon; s_candMs = nowMs;
+      if ((uint32_t)(nowMs - s_candSinceMs) >= GPS_JUMP_REANCHOR_MS) {
+        s_lastLat = g_vd.gpsLat; s_lastLon = g_vd.gpsLon;
+        s_haveLastFix = true;
+        s_prevLat = g_vd.gpsLat; s_prevLon = g_vd.gpsLon; s_prevMs = nowMs;
+        gpsClearJumpCand();
+        return true;
+      }
+      return false;
+    }
+  }
+  s_candLat = g_vd.gpsLat; s_candLon = g_vd.gpsLon;
+  s_candMs = nowMs; s_candSinceMs = nowMs; s_candActive = true;
+  return false;
+}
+
 // P1-23: NMEA 校验和校验: '$' 与 '*' 之间全部字节异或, 与 '*' 后两位十六进制比较。
 // 无 '*'、校验和字段不足两位或含非十六进制字符均判不通过, 整句丢弃。
 // ATGM336H 发出的 RMC/GGA 句恒带校验和, 无校验和的句视为残句/噪声。
@@ -520,6 +568,8 @@ void gpsTask() {
   } else if (!listening && s_wasListenGps) {
     s_wasListenGps = false;
     s_haveLastFix = false;  // 退出监听: live 锚点失效, 首笔定位只建新基准
+    gpsClearJumpCand();     // fix29: 监听前候选轨迹随锚点一并作废
+    gpsClearPend();         // fix30: 尖峰扣住点一并作废
   }
   while (Serial0.available()) {
     char c = (char)Serial0.read();
@@ -540,7 +590,9 @@ void gpsTask() {
       // 行缓冲满截断的句 (s_nmeaDrop) 直接丢弃, 不解析
       if (!s_nmeaDrop && s_nmeaLen > 6 && nmeaChecksumOk(s_nmea)) {
         s_nmeaOk++;  // GPS-FIX: 校验通过句数 (GPSSTAT 用)
-        if (strncmp(s_nmea, "$GPRMC", 6) == 0 || strncmp(s_nmea, "$GNRMC", 6) == 0)
+        bool isRmc = strncmp(s_nmea, "$GPRMC", 6) == 0 ||
+                     strncmp(s_nmea, "$GNRMC", 6) == 0;
+        if (isRmc)
           parseRmc(s_nmea);
         else if (strncmp(s_nmea, "$GPGGA", 6) == 0 || strncmp(s_nmea, "$GNGGA", 6) == 0)
           parseGga(s_nmea);
@@ -550,32 +602,126 @@ void gpsTask() {
           parseGsa(s_nmea);  // fix25: 任意 talker 的 GSA (2D/3D + 分星座用星)
         // 里程累计 + 轨迹点 (有定位且移动严格大于 5m 才累计, 最多 5 秒一个点)
         // P1-35: 监听模式不累计 GPS 里程/轨迹 (OBD 值冻结, 监听期里程不属本趟)
-        if (g_mode != MODE_CAN_LISTEN && g_vd.gpsFix && g_vd.gpsLat != 0) {
+        // fix29 A组: 只在 RMC 后评估 (坐标只由 RMC 更新; 原每句都评估会让
+        // GGA/GSV 用旧坐标重复计数/让跳点候选靠重复句变老/HDOP 恢复时
+        // 拿旧坐标补计)。HDOP 若在本周期 RMC 之后才由 GGA 更新, 下一笔
+        // RMC 生效, 滞后 <=1 秒。
+        if (isRmc && g_mode != MODE_CAN_LISTEN && g_vd.gpsFix &&
+            g_vd.gpsLat != 0) {
           bool moved = false;
           // R2 静止门 (审查④): 与 main.cpp derivedTask 的 stopped 定义一致
           // (OBD 车速 <1 且 GPS 速度 <2)。静止时锚点跟随当前位置漂移, 但不累计
           // 里程、不记轨迹点, 停车漂移不再持续累积虚假里程; 起步后首笔按跟随
           // 后的锚点计真实位移。蠕行 (<1km/h) 与 main.cpp 口径一致, 同样不计。
           bool stopped = (g_vd.speed < 1.0f) && (g_vd.gpsSpeed < 2.0f);
-          if (stopped) {
+          // fix29 A组 跳点门控: 原逻辑只有 >5m 下限, 单笔跳点 (几百米~几公里)
+          // 直接计入 tripKm 且锚点被污染、跳回时再计一遍。现加两道门:
+          // (1) HDOP 门: 已解析的 HDOP 有效且 >5 时本笔不计里程、不更新
+          //     锚点/prev/候选 (HDOP 无效时不否决, 只靠速度门);
+          // (2) 速度门: 与上一笔接受定位的单步位移须 <= 间隔 x 60m/s + 30m。
+          // 被拒定位不更新锚点, 后续真实定位仍按原锚点计; 跳点持续自成
+          // 合理轨迹满 4 秒才重建锚点且不补计 (gpsJumpCandFeed)。
+          uint32_t nowMs = millis();
+          bool hdopBad = g_vd.gpsHdopValid &&
+                         g_vd.gpsHdop > GPS_HDOP_MAX_FOR_TRIP;
+          if (hdopBad) {
+            // 精度差: 整笔跳过。恢复后按原锚点弦长计入 (弯道少计, 不编造)。
+          } else if (!s_haveLastFix) {
             s_lastLat = g_vd.gpsLat; s_lastLon = g_vd.gpsLon;
             s_haveLastFix = true;
-          } else if (s_haveLastFix) {
-            double d = haversineKm(s_lastLat, s_lastLon, g_vd.gpsLat, g_vd.gpsLon);
-            // R6 (2026-12-06 阶段 A 修订版第二轮返工 W6, GPT 接受现状、只须注明):
-            // 位移必须严格大于 5m 才累计, 即 d > 0.005km (恰 5.000m 不计); 不改 >=。
-            // 边界证据见 regression/va2-sensors-test.cpp gpsbound 组
-            // (4.99988m 不计、5.00007m 计; 另以 NMEA 线格式 4 位小数分量化对
-            // 4.818m / 5.004m 佐证)。
-            if (d > 0.005) {
-              g_vd.tripKm += (float)d;
-              s_lastLat = g_vd.gpsLat; s_lastLon = g_vd.gpsLon;
-              moved = true;
-            }
-          } else {
-            s_lastLat = g_vd.gpsLat; s_lastLon = g_vd.gpsLon;
-            s_haveLastFix = true;
+            s_prevLat = g_vd.gpsLat; s_prevLon = g_vd.gpsLon;
+            s_prevMs = nowMs;
+            gpsClearJumpCand();
+            gpsClearPend();
             moved = true;  // 首个定位点: 记一个轨迹起点
+          } else {
+            double d = haversineKm(s_lastLat, s_lastLon, g_vd.gpsLat,
+                                   g_vd.gpsLon);
+            if (stopped) {
+              // 静止只跟随小漂移 (<=余量 30m); 大偏移是跳点, 不跟随污染
+              // 锚点, 持续满 4 秒才重建锚点 (停车定位整体偏移), 不计里程。
+              if (d * 1000.0 <= GPS_STEP_MARGIN_M) {
+                s_lastLat = g_vd.gpsLat; s_lastLon = g_vd.gpsLon;
+                s_prevLat = g_vd.gpsLat; s_prevLon = g_vd.gpsLon;
+                s_prevMs = nowMs;
+                gpsClearJumpCand();
+                gpsClearPend();  // fix30: 静止回锚, 尖峰扣住点作废
+              } else {
+                gpsJumpCandFeed(nowMs);
+              }
+            } else if (d <= 0.005) {
+              // R6 (2026-12-06 阶段 A 修订版第二轮返工 W6, GPT 接受现状、只须注明):
+              // 位移必须严格大于 5m 才累计, 即 d > 0.005km (恰 5.000m 不计); 不改 >=。
+              // 边界证据见 regression/va2-sensors-test.cpp gpsbound 组
+              // (4.99988m 不计、5.00007m 计; 另以 NMEA 线格式 4 位小数分量化对
+              // 4.818m / 5.004m 佐证)。锚点不动, prev 跟随本笔合理定位;
+              // 回到锚点附近说明跳点已结束, 候选作废。
+              s_prevLat = g_vd.gpsLat; s_prevLon = g_vd.gpsLon;
+              s_prevMs = nowMs;
+              gpsClearJumpCand();
+              gpsClearPend();  // fix30: 回锚点附近, 尖峰已结束
+            } else {
+              double dPrevM = haversineKm(s_prevLat, s_prevLon, g_vd.gpsLat,
+                                          g_vd.gpsLon) * 1000.0;
+              bool plausible =
+                  gpsStepPlausible(dPrevM, nowMs - s_prevMs);
+              bool accept = false;
+              // fix30 尖峰门 (见 sensors.h): 步长远超车速预期先扣一笔。
+              double vmaxMps = (g_vd.speed > g_vd.gpsSpeed ? g_vd.speed
+                                                            : g_vd.gpsSpeed) /
+                               3.6;
+              double expectM = vmaxMps * ((nowMs - s_prevMs) / 1000.0) +
+                               GPS_SPIKE_MARGIN_M;
+              bool spikeSuspect = dPrevM > GPS_SPIKE_MIN_M && dPrevM > expectM;
+              if (s_pendActive) {
+                double dPendM = haversineKm(s_pendLat, s_pendLon,
+                                            g_vd.gpsLat, g_vd.gpsLon) *
+                                1000.0;
+                double expectPendM =
+                    vmaxMps * ((nowMs - s_pendMs) / 1000.0) +
+                    GPS_SPIKE_MARGIN_M;
+                if (!spikeSuspect) {
+                  accept = true;  // 回到原轨迹: 尖峰丢弃, 按锚点弦长计
+                  gpsClearPend();
+                } else if (dPendM <= expectPendM ||
+                           dPendM <= GPS_SPIKE_MIN_M) {
+                  accept = true;  // 与扣住点衔接: 真位移, 弦长计
+                  gpsClearPend();
+                } else {
+                  // 又跳一处: 换扣本笔继续等裁决, 不计。
+                  s_pendLat = g_vd.gpsLat; s_pendLon = g_vd.gpsLon;
+                  s_pendMs = nowMs;
+                }
+              } else if (spikeSuspect && !s_candActive && plausible) {
+                s_pendLat = g_vd.gpsLat; s_pendLon = g_vd.gpsLon;
+                s_pendMs = nowMs; s_pendActive = true;
+                // 扣住: 不计里程、不动锚点/prev, 下一笔裁决。
+              } else if (s_candActive) {
+                // 候选存在时先分流: 与候选不衔接、且对 prev 合理 = 已回到
+                // 真实轨迹, 正常计; 与候选衔接 = 跳点在持续, 继续候选
+                // (哪怕间隔变长后速度门已"追上"跳距, 也不计跳跃距离)。
+                double dCandM = haversineKm(s_candLat, s_candLon,
+                                            g_vd.gpsLat, g_vd.gpsLon) *
+                                1000.0;
+                if (!gpsStepPlausible(dCandM, nowMs - s_candMs) && plausible)
+                  accept = true;
+                else if (gpsJumpCandFeed(nowMs))
+                  moved = true;  // 重建锚点: 轨迹从新锚点继续记
+              } else if (plausible) {
+                accept = true;
+              } else {
+                gpsJumpCandFeed(nowMs);  // 跳点首笔: 不计、不更新锚点
+              }
+              if (accept) {
+                g_vd.tripKm += (float)d;
+                s_lastLat = g_vd.gpsLat; s_lastLon = g_vd.gpsLon;
+                s_prevLat = g_vd.gpsLat; s_prevLon = g_vd.gpsLon;
+                s_prevMs = nowMs;
+                gpsClearJumpCand();
+                gpsClearPend();
+                moved = true;
+              }
+            }
           }
           // P2-27 (方案一: 复用里程分支的移动判断): 位移 <5m 不记点
           // (原每 5 秒无条件记点, 停车时轨迹里攒一堆重合点;
@@ -633,6 +779,7 @@ void gpsTask() {
   if (s_haveLastFix && s_lastGpsFixMs != 0 &&
       (int32_t)(millis() - s_lastGpsFixMs) > 2500) {
     s_haveLastFix = false;
+    gpsClearJumpCand();  // fix29: 锚点过期, 候选轨迹一并作废
   }
 }
 
@@ -643,7 +790,20 @@ void trackAdd(float lat, float lon, uint8_t spd) {
     if (!g_track) { g_trackCap = 0; return; }
     g_trackN = 0;
   }
-  if (g_trackN >= g_trackCap) return;  // 满了就停 (只留本趟, 新行程清空)
+  if (g_trackCap == 0) return;
+  if (g_trackN >= g_trackCap) {
+    // fix29 A组: 满后不再停记。隔点抽稀 (保留偶数下标: 起点与全程
+    // 形状都在, 旧段分辨率减半), 腾出一半空间, 最近轨迹继续按原
+    // 5 秒间隔记录; 长途多次抽稀后旧段越来越疏、近段始终最细。
+    uint16_t w = 0;
+    for (uint16_t r = 0; r < g_trackN; r += 2) g_track[w++] = g_track[r];
+    g_trackN = w;
+    if (g_trackN >= g_trackCap) {  // cap==1 等极端: 丢最旧点保最近
+      memmove(&g_track[0], &g_track[1],
+              (g_trackN - 1) * sizeof(TrackPt));
+      g_trackN--;
+    }
+  }
   g_track[g_trackN].lat = lat;
   g_track[g_trackN].lon = lon;
   g_track[g_trackN].spd = spd;
@@ -654,6 +814,7 @@ void trackClear() {
   g_trackN = 0;
   s_haveLastFix = false;
   s_savedHaveFix = false;  // A1: 新一趟, 保存的监听前锚点随之失效
+  gpsClearJumpCand();      // fix29: 跳点候选随新一趟作废
 }
 
 // ---------------- DS18B20 (1-Wire 位 bang, IO2) ----------------

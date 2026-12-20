@@ -93,7 +93,7 @@ Switch pages with a short press of the 12mm button (12-page cycle incl. XiaoZhi 
 Button gestures (physical 12mm button):
 
 - **Short press**: next page.
-- **Long-press 1 s** (hold 1–3 s, triggers on release): manually wake the voice assistant — switches to the XiaoZhi page and starts listening; if already there, just listens with a beep.
+- **Long-press 1 s** (hold 1–3 s, triggers on release): background voice assistant — no page switch, current gauge page stays, one beep plus a top banner (listening/thinking/not heard). Voice page-switch commands still work.
 - **Long-press 3 s** (hold over 3 s): mode-dependent — toggles recording in CAN listen mode; in normal mode with fault codes present, clears DTCs (triple protection + data-freshness check); with no codes it does nothing. During self-test, long-press only exits self-test.
 
 | Page | Name | Contents |
@@ -129,12 +129,12 @@ The old Circular / Radar pages were removed; this table is the current page orde
 
 ### 5.1 Default State
 
-- Default wake word: **"你好小智"** ("Ni Hao Xiao Zhi"). Long-press the page button for 1 second for manual wake (doesn't need a wake model).
+- **Wake word is disabled by default** (quiet mode; music will not false-trigger it). Long-press the page button for 1 second to talk in the background: beep plus top banner, current page stays. Automatic events (alarms, engine-off, warm-up) never speak or switch pages on their own. Warm-up completes at 2 minutes of running or 60 °C coolant, banner only.
 - Weather card: public Open-Meteo API (no key needed); city from GPS position; a default city is used without a GPS fix (see 5.3).
 - **The Home card shows "Not configured" by default**: it connects to nothing. To show data, connect your own service (see 5.4).
 - Top bar: XiaoZhi online/offline, speed, RPM, date; left column: big clock, weekday, cabin temperature, sunset time.
 
-### 5.2 Changing the Wake Word
+### 5.2 Enabling / Changing the Wake Word (off by default)
 
 Edit the `sdkconfig_append` in `main/boards/es3n28p-gauge/config.json`:
 
@@ -146,7 +146,7 @@ Edit the `sdkconfig_append` in `main/boards/es3n28p-gauge/config.json`:
 
 - `CONFIG_CUSTOM_WAKE_WORD` is pinyin, syllables separated by spaces; `CONFIG_CUSTOM_WAKE_WORD_DISPLAY` is the Chinese text shown/spoken after waking.
 - Rebuild, **and re-flash `generated_assets.bin`** (the wake model is packed in that file).
-- To go back to the default wake word, delete those three lines and keep `CONFIG_SR_WN_WN9_NIHAOXIAOZHI_TTS` as `y`; to disable voice wake entirely, use `CONFIG_WAKE_WORD_DISABLED=y` (long-press wake still works).
+- The default config carries `CONFIG_WAKE_WORD_DISABLED=y` (wake word off, long-press background talk). For the default wake word, remove that line, add `CONFIG_USE_AFE_WAKE_WORD=y`, rebuild and re-flash assets; for a custom wake word use the three lines above. Note: music/conversation may false-trigger it once enabled.
 
 ### 5.3 Changing the Default City / Location
 
@@ -246,7 +246,7 @@ Troubleshooting:
 
 - **All `--` after power-on**: OBD not connected. Check the OBD plug is seated, CAN wires on pins 6/14 are correct, and the ignition is ON (ACC may not be enough).
 - **GPS shows satellite count but no fix**: the antenna must face the sky, at a window or outdoors; wait 1–3 minutes. No fix indoors is normal. GPS baud is 9600 — if changed, no NMEA sentences arrive at all (check the sentence count with `GPSSTAT`).
-- **Wake word doesn't respond**: first confirm `generated_assets.bin` was flashed (0x810000); then confirm WiFi is connected (XiaoZhi page top bar shows online). Long-press for 1 second doesn't need a wake model — use it to confirm the voice path works.
+- **Wake word doesn't respond**: it is off by default — use long-press background talk. If you enabled it yourself, confirm `generated_assets.bin` was flashed (0x810000) and WiFi is connected.
 - **One reboot right after cranking**: voltage dip from the starter motor; with no capacitor hold-up this is normal. It should be stable once the engine is running.
 - **Ghosting / washed-out screen**: send `FULLFLUSH` for a forced refresh; if it persists, compare with the reference frames in `docs/screenshots/` to tell a display issue from a data issue.
 - **No serial output after flashing**: the Type-C port is a USB CDC serial port; make sure the driver is installed and the baud rate is 115200. If reopening the port still shows nothing, press the RESET button (black, left of the USB-C port).

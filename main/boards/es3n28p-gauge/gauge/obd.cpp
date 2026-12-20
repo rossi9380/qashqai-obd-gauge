@@ -169,6 +169,9 @@ static uint32_t s_lastSupportTry = 0;
 static int  s_pollIdx = 0;
 static int  s_udsIdx = 0;
 static bool s_listenMode = false;
+// fix29 B: Mode 01 应答模块锁定状态 (逻辑见 obd.h obdlogic)。
+// 只认 ECM 0x7E8, 非 7E8 仅在累计 3 次无 7E8 后回退锁定并定期复核。
+static obdlogic::Mode01Responder s_mode01Responder;
 
 static bool twaiStartMode(int baudIdx, twai_mode_t mode) {
   twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(
@@ -284,6 +287,9 @@ static void resetPidValidity() {
   s_lastRxMs = 0;
   g_vd.linked = false;
   clearUdsValidity();  // CAN-2: 22 项 UDS *Valid 同步作废
+  // fix29 B: 换波特率/进出监听是新链路会话, Mode 01 应答模块重新
+  // 识别 (先认 7E8, 回退须重新累计证据), 不沿用旧会话的锁定。
+  obdlogic::mode01Reset(s_mode01Responder);
 }
 
 void obdBegin() {
@@ -306,8 +312,17 @@ static uint8_t pidExpLen(uint8_t pid) {
   return 1;
 }
 
+// fix30: 窗口等待 tick 向上取整 (见 obd.h msToTicksCeil)。
+static TickType_t obdWaitTicks(uint32_t ms) {
+  return (TickType_t)obdlogic::msToTicksCeil(ms, configTICK_RATE_HZ);
+}
 // ---- Mode 01 查询 (阻塞等响应, 最长 150ms) ----
 // P1-2: 短帧不采纳、不拿 0 补位: 长度不足的帧继续等下一帧, 超时按失败计。
+// fix29 B: 应答模块锁定 (逻辑见 obd.h obdlogic::Mode01Responder)。
+// 广播 0x7DF 下 0x7E8-0x7EF 都可应答, 旧实现先到先得, 同一 PID
+// 数值会在 ECM/TCM 间随机跳。现只认 ECM 0x7E8; 非 7E8 帧在未锁定
+// 或回退复核查中先暂存并等满窗口 (给慢一拍的 7E8 机会), 累计
+// 3 次无 7E8 才回退锁定该模块, 防 ECM 非 7E8 时全无数据。
 static bool obdQuery(uint8_t pid, uint8_t &outA, uint8_t &outB, uint8_t raw4[4]) {
   twai_message_t junk;
   while (twai_receive(&junk, 0) == ESP_OK) { canbusDecode(junk); }
@@ -317,25 +332,77 @@ static bool obdQuery(uint8_t pid, uint8_t &outA, uint8_t &outB, uint8_t raw4[4])
   tx.data[0] = 0x02; tx.data[1] = 0x01; tx.data[2] = pid;
   if (twai_transmit(&tx, pdMS_TO_TICKS(50)) != ESP_OK) return false;
   uint8_t needDlc = 3 + pidExpLen(pid);  // [len, 0x41, pid, 数据...]
+  obdlogic::Mode01QueryCtx ctx =
+      obdlogic::mode01BeginQuery(s_mode01Responder, millis());
+  uint16_t prevLocked = s_mode01Responder.lockedId;
+  auto logLockIfChanged = [&]() {
+    if (s_mode01Responder.lockedId != prevLocked) {
+      Serial.printf("[OBD] Mode01 responder locked 0x%X\n",
+                    (unsigned)s_mode01Responder.lockedId);
+      prevLocked = s_mode01Responder.lockedId;
+    }
+  };
+  uint8_t stashData[4] = {0, 0, 0, 0};  // 暂存帧的 data[3..6]
   uint32_t deadline = millis() + 150;
   while ((int32_t)(deadline - millis()) > 0) {
     twai_message_t rx;
-    TickType_t wait = pdMS_TO_TICKS(deadline - millis());
+    TickType_t wait = obdWaitTicks((uint32_t)(deadline - millis()));
     if (twai_receive(&rx, wait) != ESP_OK) break;
     canbusDecode(rx);  // 等回复时顺带收广播帧
     if (rx.extd || rx.rtr) continue;
     if (rx.identifier < 0x7E8 || rx.identifier > 0x7EF) continue;
     if (rx.data_length_code < 4) continue;
-    if (rx.data[1] != 0x41 || rx.data[2] != pid) continue;
-    if (rx.data_length_code < needDlc) continue;  // P1-2: 短帧不采纳, 不用 0 补位
+    // fix29 B: 7E8 的否定帧证明 ECM 在 7E8 (只是不支持该 PID),
+    // 立即锁定 ECM, 不得因 ECM 拒绝某 PID 转锁其他模块。数据不采纳。
+    if (rx.identifier == obdlogic::kEcmRxId &&
+        rx.data[1] == 0x7F && rx.data[2] == 0x01) {
+      obdlogic::mode01NoteEcmPresent(s_mode01Responder);
+      continue;
+    }
+    if (rx.data[1] != 0x41 || rx.data[2] != pid) {
+      // fix30: 迟到的 7E8 应答 (上一查的 PID) 同样证明 ECM 在
+      // 7E8, 先锁 ECM 再丢弃数据; 旧实现直接 continue, 窗口内
+      // 只见迟到帧时不锁, 候选回退可能误锁其他模块。
+      if (rx.identifier == obdlogic::kEcmRxId && rx.data[1] == 0x41)
+        obdlogic::mode01NoteEcmPresent(s_mode01Responder);
+      continue;
+    }
+    if (rx.data_length_code < needDlc) {
+      // P1-2: 短帧不采纳, 不用 0 补位。fix29 B: 7E8 短帧同样证明
+      // ECM 在场并锁定, 非 7E8 短帧不作候选证据。
+      if (rx.identifier == obdlogic::kEcmRxId)
+        obdlogic::mode01NoteEcmPresent(s_mode01Responder);
+      continue;
+    }
+    obdlogic::Mode01FrameAction act =
+        obdlogic::mode01OnFrame(s_mode01Responder, ctx, (uint16_t)rx.identifier);
+    if (act == obdlogic::Mode01FrameAction::IGNORE) continue;
+    if (act == obdlogic::Mode01FrameAction::STASH) {
+      for (int i = 0; i < 4; i++)
+        stashData[i] = (i < pidExpLen(pid)) ? rx.data[3 + i] : 0;
+      continue;  // 等满窗口, 给 7E8 机会
+    }
     outA = rx.data[3];
     outB = (pidExpLen(pid) >= 2) ? rx.data[4] : 0;
     if (raw4) for (int i = 0; i < 4; i++)
       raw4[i] = (i < pidExpLen(pid)) ? rx.data[3 + i] : 0;
     s_lastRxMs = millis();
     g_vd.everLinked = true;
+    logLockIfChanged();
     return true;
   }
+  // 窗口到期: 回退复核查无 7E8 时采纳暂存帧; 未锁定时只累计候选
+  // 证据 (样本不采纳, 本查按失败计, 锁定后下一查起正常采纳)。
+  if (obdlogic::mode01OnTimeout(s_mode01Responder, ctx, millis())) {
+    outA = stashData[0];
+    outB = (pidExpLen(pid) >= 2) ? stashData[1] : 0;
+    if (raw4) for (int i = 0; i < 4; i++) raw4[i] = stashData[i];
+    s_lastRxMs = millis();
+    g_vd.everLinked = true;
+    logLockIfChanged();
+    return true;
+  }
+  logLockIfChanged();
   return false;
 }
 
@@ -384,7 +451,7 @@ static UdsResult udsQuery(const UdsDef& u, uint8_t out[4], uint8_t& outLen) {
     // twai_receive 等满整个剩余窗口)。请求内容、超时值 (150ms + 0x78 每次
     // 延长 1000ms、最多 5 次) 与车辆通信行为不变。
     uint32_t remainMs = (uint32_t)(deadline - millis());
-    TickType_t wait = pdMS_TO_TICKS(remainMs > 10 ? 10 : remainMs);
+    TickType_t wait = obdWaitTicks(remainMs > 10 ? 10 : remainMs);
     if (twai_receive(&rx, wait) != ESP_OK) {
       if ((int32_t)(deadline - millis()) <= 0) break;  // 到期: 按超时处理
       delay(1);  // 未到期: 让出一个时间片再轮询
@@ -868,7 +935,10 @@ static const char* dtcType(uint8_t b) {
 // 行为与原单帧内联解析完全一致（DTC-N1 门在调用方、N2/N3/N9、U-26 尾部扫描、
 // 去重、6 码上限），索引整体平移：原 rx.data[k] 对应 p[k-1]，PCI 长度 data[0]
 // 对应 plen。调用方须先验 p[0]==0x43、plen>=2。
-static void parseDtcPayload(const uint8_t* p, size_t plen, uint32_t canId, bool* bufFullLogged) {
+// fix29 B: 解析落暂存快照 staging, 不直接写 g_vd; 完整成功才由
+// dtcCommitAttempt 整体提交, 失败/不完整保留上次成功快照。
+static void parseDtcPayload(const uint8_t* p, size_t plen, uint32_t canId,
+                            obdlogic::DtcSnapshot& staging, bool* bufFullLogged) {
   (void)canId;
   if (plen < 2) return;  // 至少 0x43 + count
   uint8_t n0 = p[1];  // DTC 个数 (count)
@@ -885,19 +955,19 @@ static void parseDtcPayload(const uint8_t* p, size_t plen, uint32_t canId, bool*
     char code[6];
     snprintf(code, sizeof(code), "%s%02X%02X", dtcType(hi), hi & 0x3F, lo);
     bool dup = false;  // 不同 ECU 按响应 ID 区分收集, 重复码去重
-    for (int j = 0; j < g_vd.dtcCount; j++)
-      if (strcmp(g_vd.dtcCodes[j], code) == 0) { dup = true; break; }
+    for (int j = 0; j < staging.count; j++)
+      if (strcmp(staging.codes[j], code) == 0) { dup = true; break; }
     if (dup) continue;
-    if (g_vd.dtcCount >= 6) {  // 缓冲区满: 记日志, 置 incomplete, 丢弃多余码
+    if (staging.count >= 6) {  // 缓冲区满: 记日志, 置 incomplete, 丢弃多余码
       if (!*bufFullLogged) {
         *bufFullLogged = true;
         Serial.println("[OBD] DTC buffer full (6), extra codes dropped");
       }
-      g_vd.dtcIncomplete = true;  // A6: 码不全, 不得冒充完整成功
+      staging.incomplete = true;  // A6: 码不全, 不得冒充完整成功
       continue;
     }
-    snprintf(g_vd.dtcCodes[g_vd.dtcCount], 6, "%s", code);
-    g_vd.dtcCount++;
+    snprintf(staging.codes[staging.count], 6, "%s", code);
+    staging.count++;
   }
   // U-26(a)(b): 尾部扫描——载荷内、count 声明的码区之后仍有非零字节，
   // 说明 count 与实际内容不一致（旧格式多码帧 / count=0 却有码字节等）。
@@ -908,53 +978,83 @@ static void parseDtcPayload(const uint8_t* p, size_t plen, uint32_t canId, bool*
   if (tailNonZero) {
     Serial.printf("[OBD] DTC trailing non-zero 0x%02X after count=%d, incomplete\n",
                   tailByte, n0);
-    g_vd.dtcIncomplete = true;
+    staging.incomplete = true;
   }
-  if (frameTruncated) g_vd.dtcIncomplete = true;  // DTC-N2: 截断不完整
+  if (frameTruncated) staging.incomplete = true;  // DTC-N2: 截断不完整
   // DTC-N3: count>0 但本帧一个有效码对都没有 (全是 00 00 填充) -> 不完整,
   // 不得当成"成功读到 0 码"。
-  if (n0 > 0 && seenPairs == 0) g_vd.dtcIncomplete = true;
+  if (n0 > 0 && seenPairs == 0) staging.incomplete = true;
   // 只有通过全部合法性检查的帧才算"收到有效 0x43 帧": 截断/全填充帧不置
-  // dtcReadOk、不更新 dtcReadMs (与 DTC-N1 的忽略口径一致)。
+  // staging.readOk、不提交快照 (与 DTC-N1 的忽略口径一致)。
   if (!frameTruncated && !tailNonZero && !(n0 > 0 && seenPairs == 0)) {
     s_lastRxMs = millis();
     g_vd.everLinked = true;
-    g_vd.dtcReadOk = true;  // 收到有效 0x43 帧
+    staging.readOk = true;  // 暂存: 收到有效 0x43 帧
   }
 }
 
+// fix29 B: DTC 操作互斥状态 (逻辑见 obd.h obdlogic::DtcOpState)。
+// 读码窗口切片轮询 inputTask, 窗内长按清码会重入; 清码复读窗口
+// 同理。任一操作进行中, 另一操作在发送任何帧之前返回 BUSY,
+// 不再出现"Mode 04 已发、复读重入返回 false、误报清码失败"。
+static obdlogic::DtcOpState s_dtcOpState;
+struct DtcOpGuard {
+  obdlogic::DtcOp op;
+  bool held;
+  explicit DtcOpGuard(obdlogic::DtcOp o)
+      : op(o), held(obdlogic::dtcOpTryBegin(s_dtcOpState, o)) {}
+  ~DtcOpGuard() { if (held) obdlogic::dtcOpEnd(s_dtcOpState, op); }
+};
+
+// 已发布快照 <-> g_vd DTC 字段 (字段布局不动, 只在本文件内转换)。
+static obdlogic::DtcSnapshot dtcPublishedSnapshot() {
+  obdlogic::DtcSnapshot snap;
+  snap.count = g_vd.dtcCount;
+  memcpy(snap.codes, g_vd.dtcCodes, sizeof(snap.codes));
+  snap.readOk = g_vd.dtcReadOk;
+  snap.incomplete = g_vd.dtcIncomplete;
+  snap.negNrc = g_vd.dtcNegNrc;
+  snap.readMs = g_vd.dtcReadMs;
+  return snap;
+}
+static void dtcPublishSnapshot(const obdlogic::DtcSnapshot& snap) {
+  g_vd.dtcCount = snap.count;
+  memcpy(g_vd.dtcCodes, snap.codes, sizeof(g_vd.dtcCodes));
+  g_vd.dtcReadOk = snap.readOk;
+  g_vd.dtcIncomplete = snap.incomplete;
+  g_vd.dtcNegNrc = snap.negNrc;
+  g_vd.dtcReadMs = snap.readMs;
+}
+
 // P1-6/P1-7: 300ms 窗口内收集所有 0x7E8-0x7EF 的 0x43 单帧, 去重汇总。
-// 返回 true 当且仅当收到有效 0x43 帧; 收到多帧首帧时发流控收连续帧重组
-// (ISO-TP，见下文首帧分支），重组失败才置 g_vd.dtcIncomplete=true。
-// 超时 (未收到有效帧) 时不更新 g_vd.dtcReadMs。
-bool obdReadDtc() {
-  if (s_listenMode) return false;
-  // L: 切片等待内轮询 inputTask, 长按 3 秒的清码 (doClearDtc) 可能在窗口内
-  // 触发并重入本函数; 嵌套调用直接返回, 不动 g_vd, 外层窗口继续。
-  // (RAII 守卫: 函数内所有 return 路径都复位标志。)
-  struct DtcReadGuard {
-    bool& flag;
-    explicit DtcReadGuard(bool& f) : flag(f) { flag = true; }
-    ~DtcReadGuard() { flag = false; }
+// 多帧首帧发流控收连续帧重组 (ISO-TP，见下文首帧分支）。
+// fix29 B: 本次结果先落暂存快照, 完整成功才提交; 超时/发送失败/
+// 不完整保留上次成功快照 (count/codes/readOk/readMs 不动, 存码不
+// 再暂消失), 只更新 incomplete/negNrc。调用方须已持有 DTC 操作
+// 互斥 (READING, 或清码复读时的 CLEARING), 本函数不做重入判定。
+static ObdDtcReadResult readDtcInternal() {
+  obdlogic::DtcSnapshot staging;
+  auto finish = [&]() -> ObdDtcReadResult {
+    obdlogic::DtcSnapshot published = dtcPublishedSnapshot();
+    ObdDtcReadResult result =
+        obdlogic::dtcCommitAttempt(published, staging, millis());
+    dtcPublishSnapshot(published);
+    Serial.printf("[OBD] DTC staging count=%d ok=%d incomplete=%d "
+                  "result=%d published count=%d\n",
+                  staging.count, staging.readOk ? 1 : 0,
+                  staging.incomplete ? 1 : 0, (int)result, published.count);
+    for (int i = 0; i < staging.count; i++)
+      Serial.printf("[OBD] DTC %s %s\n", staging.codes[i],
+                    obdDtcDesc(staging.codes[i]));
+    return result;
   };
-  static bool s_inDtcRead = false;
-  if (s_inDtcRead) return false;
-  DtcReadGuard guard(s_inDtcRead);
-  // R2: 本次状态在读取开始即重置 (移到发送前): 原先重置在 twai_transmit
-  // 之后, 发送失败提前返回时旧的成功状态 (dtcCount/dtcReadOk/dtcReadMs)
-  // 会原样残留, 误导红闪/故障图标/清码门控以为旧码仍有效。
-  // (排空循环的 canbusDecode 只写 g_bc 广播状态, 不碰 DTC 字段, 见 canbus.cpp)
-  g_vd.dtcCount = 0;
-  g_vd.dtcReadOk = false;
-  g_vd.dtcIncomplete = false;
-  g_vd.dtcNegNrc = 0;  // U-26(c): 每轮读取开始即复位否定记录
   twai_message_t junk;
   while (twai_receive(&junk, 0) == ESP_OK) { canbusDecode(junk); }
   twai_message_t tx{};
   tx.identifier = 0x7DF;
   tx.data_length_code = 8;
   tx.data[0] = 0x01; tx.data[1] = 0x03;
-  if (twai_transmit(&tx, pdMS_TO_TICKS(50)) != ESP_OK) return false;
+  if (twai_transmit(&tx, pdMS_TO_TICKS(50)) != ESP_OK) return finish();
   uint32_t deadline = millis() + 300;
   bool bufFullLogged = false;
   while ((int32_t)(deadline - millis()) > 0) {
@@ -966,7 +1066,7 @@ bool obdReadDtc() {
     // 注意: 切片超时 (ESP_ERR_TIMEOUT) 只表示本片无帧, 须 continue 等到
     // deadline, 不得像原单次等待那样 break (否则窗口提前结束)。
     uint32_t remain = (uint32_t)(deadline - millis());
-    TickType_t wait = pdMS_TO_TICKS(remain < 5 ? remain : 5);
+    TickType_t wait = obdWaitTicks(remain < 5 ? remain : 5);  // fix30: >=1tick真阻塞, 不忙等
     if (twai_receive(&rx, wait) != ESP_OK) {
       inputTask();
       continue;
@@ -983,7 +1083,7 @@ bool obdReadDtc() {
       // 载荷 = 0x43 + count + 2 字节×码数；至少 2 字节，上限 256（重组缓冲）。
       if (totalLen < 2 || totalLen > 256) {
         Serial.printf("[OBD] DTC First Frame len %u invalid, incomplete\n", totalLen);
-        g_vd.dtcIncomplete = true;
+        staging.incomplete = true;
         continue;
       }
       static uint8_t s_dtcReasm[256];
@@ -1002,7 +1102,7 @@ bool obdReadDtc() {
         fc.data[0] = 0x30; fc.data[1] = 0x00; fc.data[2] = 0x00;
         if (twai_transmit(&fc, pdMS_TO_TICKS(50)) != ESP_OK) {
           Serial.println("[OBD] DTC FlowControl send failed, incomplete");
-          g_vd.dtcIncomplete = true;
+          staging.incomplete = true;
           continue;
         }
         // 收连续帧：PCI 0x2x，序号从 1 递增（0x21..0x2F 后回 0x20 再 0x21...），
@@ -1014,7 +1114,7 @@ bool obdReadDtc() {
         while ((int32_t)(deadline - millis()) > 0) {
           twai_message_t cf;
           uint32_t remain = (uint32_t)(deadline - millis());
-          TickType_t wait = pdMS_TO_TICKS(remain < 5 ? remain : 5);
+          TickType_t wait = obdWaitTicks(remain < 5 ? remain : 5);  // fix30: >=1tick真阻塞, 不忙等
           if (twai_receive(&cf, wait) != ESP_OK) {
             inputTask();
             if (millis() - lastCfMs > 100) break;  // 连续帧停滞 100ms，放弃
@@ -1051,12 +1151,12 @@ bool obdReadDtc() {
             Serial.printf("[OBD] DTC raw 0x%X", (unsigned)cf.identifier);
             for (int b = 0; b < cf.data_length_code; b++) Serial.printf(" %02X", cf.data[b]);
             Serial.println();
-            parseDtcPayload(cf.data + 1, cf.data[0], cf.identifier, &bufFullLogged);
+            parseDtcPayload(cf.data + 1, cf.data[0], cf.identifier, staging, &bufFullLogged);
             continue;
           }
           // 第二路首帧：记不完整，不嵌套重组
           if (cf.data_length_code >= 3 && (cf.data[0] & 0xF0) == 0x10 && cf.data[2] == 0x43) {
-            g_vd.dtcIncomplete = true;
+            staging.incomplete = true;
             continue;
           }
         }
@@ -1065,11 +1165,11 @@ bool obdReadDtc() {
         Serial.printf("[OBD] DTC reassembled %u bytes from 0x%X:", totalLen, (unsigned)rx.identifier);
         for (uint16_t b = 0; b < totalLen; b++) Serial.printf(" %02X", s_dtcReasm[b]);
         Serial.println();
-        parseDtcPayload(s_dtcReasm, totalLen, rx.identifier, &bufFullLogged);
+        parseDtcPayload(s_dtcReasm, totalLen, rx.identifier, staging, &bufFullLogged);
       } else {
         Serial.printf("[OBD] DTC reassembly failed (%u/%u bytes), incomplete\n",
                       (unsigned)got, totalLen);
-        g_vd.dtcIncomplete = true;
+        staging.incomplete = true;
       }
       continue;
     }
@@ -1077,7 +1177,7 @@ bool obdReadDtc() {
     // 须 DLC>=4 才有 NRC 字节（与 udsQuery :334 同口径）；记录后 continue，
     // 不得打断窗口内其他 ECU 的 0x43 帧收集。
     if (rx.data_length_code >= 4 && rx.data[1] == 0x7F && rx.data[2] == 0x03) {
-      g_vd.dtcNegNrc = rx.data[3];
+      staging.negNrc = rx.data[3];
       Serial.printf("[OBD] DTC neg 0x7F svc 03 NRC 0x%02X from 0x%X\n",
                     rx.data[3], (unsigned)rx.identifier);
       continue;
@@ -1101,23 +1201,37 @@ bool obdReadDtc() {
     // 修正 2026-12-05 (实车：故障灯无码也亮): Mode 03 响应格式为
     // [len, 0x43, count, DTC1hi, DTC1lo, ...]，count 在 data[2]，故障码从 data[3] 起。
     // 解析走 parseDtcPayload（与多帧重组共用；p=rx.data+1，plen=PCI 长度）。
-    parseDtcPayload(rx.data + 1, rx.data[0], rx.identifier, &bufFullLogged);
+    parseDtcPayload(rx.data + 1, rx.data[0], rx.identifier, staging, &bufFullLogged);
     // 不 break: 继续收集窗口内其他 ECU 的 0x43 单帧
   }
-  if (g_vd.dtcReadOk) g_vd.dtcReadMs = millis();  // P1-7: 超时不更新 dtcReadMs
-  Serial.printf("[OBD] DTC count=%d ok=%d incomplete=%d\n",
-                g_vd.dtcCount, g_vd.dtcReadOk ? 1 : 0, g_vd.dtcIncomplete ? 1 : 0);
-  for (int i = 0; i < g_vd.dtcCount; i++)
-    Serial.printf("[OBD] DTC %s %s\n", g_vd.dtcCodes[i], obdDtcDesc(g_vd.dtcCodes[i]));
-  // R2: 不完整不得冒充成功。窗口内任一 ECU 回多帧首帧即置 dtcIncomplete,
-  // 即使已收到有效单帧, 码也可能不全 (多帧那路 ECU 的码没读到), 故返回 false。
-  // dtcReadOk 字段本身仍如实表示"收到过有效 0x43 帧", 与返回值含义不同:
-  // ui 横幅先判 incomplete, 红闪/图标只认 dtcCount (真实收到的码)。
-  return g_vd.dtcReadOk && !g_vd.dtcIncomplete;
+  // R2/fix29 B: 不完整不得冒充成功, 也不得覆盖上次成功快照;
+  // finish() 内 dtcCommitAttempt 按完整成功与否提交或保留。
+  return finish();
 }
 
-bool obdClearDtc() {
-  if (s_listenMode) return false;
+ObdDtcReadResult obdReadDtcEx() {
+  if (s_listenMode) return ObdDtcReadResult::FAIL;
+  DtcOpGuard guard(obdlogic::DtcOp::READING);
+  if (!guard.held) {
+    Serial.println("[OBD] DTC read busy (read/clear in progress), not sent");
+    return ObdDtcReadResult::BUSY;
+  }
+  return readDtcInternal();
+}
+
+bool obdReadDtc() { return obdReadDtcEx() == ObdDtcReadResult::OK; }
+
+ObdDtcClearResult obdClearDtcEx() {
+  if (s_listenMode) return ObdDtcClearResult::FAIL;
+  // fix29 B: 操作互斥先于任何发送。读码窗口内长按清码重入时在此
+  // 返回 BUSY 且不发 Mode 04, 上层可区分"稍后重试"与真失败;
+  // 旧实现先发 Mode 04、复读撞重入保护返回 false, 误报清码失败。
+  DtcOpGuard guard(obdlogic::DtcOp::CLEARING);
+  if (!guard.held) {
+    Serial.println("[OBD] DTC clear busy (read/clear in progress), "
+                   "Mode 04 not sent");
+    return ObdDtcClearResult::BUSY;
+  }
   // P2-7: 发送前排空 RX 队列 (与其他三处一致), 防止旧帧被当成 0x44 响应
   twai_message_t junk;
   while (twai_receive(&junk, 0) == ESP_OK) { canbusDecode(junk); }
@@ -1125,29 +1239,33 @@ bool obdClearDtc() {
   tx.identifier = 0x7DF;
   tx.data_length_code = 8;
   tx.data[0] = 0x01; tx.data[1] = 0x04;
-  if (twai_transmit(&tx, pdMS_TO_TICKS(50)) != ESP_OK) return false;
+  if (twai_transmit(&tx, pdMS_TO_TICKS(50)) != ESP_OK)
+    return ObdDtcClearResult::FAIL;
   uint32_t deadline = millis() + 1000;
   while ((int32_t)(deadline - millis()) > 0) {
     twai_message_t rx;
-    TickType_t wait = pdMS_TO_TICKS(deadline - millis());
+    TickType_t wait = obdWaitTicks((uint32_t)(deadline - millis()));
     if (twai_receive(&rx, wait) != ESP_OK) break;
     canbusDecode(rx);
     if (rx.extd || rx.rtr) continue;
     if (rx.identifier < 0x7E8 || rx.identifier > 0x7EF) continue;
     // DTC-N5: 验 PCI 长度字节: 合法 Mode 04 肯定响应为 [0x01, 0x44]。
     if (rx.data_length_code >= 2 && rx.data[0] == 0x01 && rx.data[1] == 0x44) {
-      // P1-7: 仅当复读返回 true (收到有效 0x43 帧) 且 dtcCount==0 时返回 true;
-      // 复读失败 (无有效帧) 返回 false, 不把"没读到"当成"已清干净"。
-      // R2: 复读不完整也返回 false (obdReadDtc 已因此返回 false, 此处再显式
-      // 拦截一次): 复读回 0 码单帧 + 多帧首帧时, 多帧那路 ECU 的码未读到,
-      // count==0 不能当成已清干净, 防返回语义日后变化。
-      if (!obdReadDtc()) return false;
-      if (g_vd.dtcIncomplete) return false;
-      return g_vd.dtcCount == 0;
+      // P1-7: 仅当复读完整成功且 dtcCount==0 时返回 OK; 复读超时/
+      // 不完整返回 FAIL, 不把"没读到"当成"已清干净" (fix29 B:
+      // 复读失败时已发布快照仍是清前码集, count!=0 亦不会误判 OK)。
+      // 复读是本 CLEARING 操作的一部分, 走内部读不经互斥判定。
+      if (readDtcInternal() != ObdDtcReadResult::OK)
+        return ObdDtcClearResult::FAIL;
+      if (g_vd.dtcIncomplete) return ObdDtcClearResult::FAIL;
+      return g_vd.dtcCount == 0 ? ObdDtcClearResult::OK
+                                 : ObdDtcClearResult::FAIL;
     }
   }
-  return false;
+  return ObdDtcClearResult::FAIL;
 }
+
+bool obdClearDtc() { return obdClearDtcEx() == ObdDtcClearResult::OK; }
 
 // 常见故障码中文对照 (节选, 固件内置)
 // 故障码中文含义：复用二期 DTC 对照表（dtc_table），不另维护一份小表。

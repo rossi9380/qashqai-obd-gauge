@@ -134,14 +134,18 @@ void GaugeBridge::CheckAlarms() {
   // H5: 原判断 now - lastAlarmMs_ >= 5 分钟, 初值 0 使开机头 5 分钟所有报警被吞
   auto due = [&](int k) { return !alarmFired_[k] || now - lastAlarmMs_[k] >= kAlarmCooldownMs; };
 
-  // 水温 ≥110℃
-  if (g_vd.engineOn && g_vd.coolant >= kAlarmCoolantC && due(0)) {
+  // 水温报警: PID 有效门控 (无数据/旧值不报, 2026-12-19 审计修)。
+  bool coolantBad = g_vd.engineOn && obdPidValid(P_COOLANT) &&
+                    g_vd.coolant >= kAlarmCoolantC;
+  if (coolantBad && due(0)) {
     char buf[64];
     snprintf(buf, sizeof buf, "水温过高，%.0f 度，请注意", g_vd.coolant);
     FireAlarm(0, buf);
   }
-  // 电压 <12.2V 或 >15.5V: H5 连续 3 秒越界才报 (起动瞬间电压会掉到约 10V)
-  bool voltBad = g_vd.voltage < kAlarmVoltLow || g_vd.voltage > kAlarmVoltHigh;
+  // 电压 <12.2V 或 >15.5V: H5 连续 3 秒越界才报 (起动瞬间电压会掉到约 10V);
+  // PID 有效门控: 电压 PID 无应答时 g_vd.voltage=0/旧值, 不得误报低压。
+  bool voltBad = obdPidValid(P_VOLT) &&
+                 (g_vd.voltage < kAlarmVoltLow || g_vd.voltage > kAlarmVoltHigh);
   if (!voltBad) voltBadSinceMs_ = 0;
   else if (voltBadSinceMs_ == 0) voltBadSinceMs_ = now;
   if (voltBad && now - voltBadSinceMs_ >= 3000 && due(1)) {
@@ -175,7 +179,7 @@ void GaugeBridge::FireAlarm(int kind, const std::string& text) {
   alarmFired_[kind] = true;  // H5
   ESP_LOGW(TAG, "Alarm %d: %s", kind, text.c_str());
   PostSubtitle(text.c_str(), 8000);
-  Speak(text.c_str());
+  // fix31: 自动事件不主动语音 (横幅/字幕/本地滴滴保留)
   // 安全类报警（0 水温 / 1 电压）另加本地提示音：云端 TTS 须联网，随身 WiFi
   // 没开时只剩字幕条；本地 2 声组经音频状态机播，不抢占小智语音通道。
   // kind 2（新增故障码）只是提示，不加本地音。
@@ -200,7 +204,7 @@ void GaugeBridge::CheckEngineOff() {
     if (g_vd.tripKm >= 0.5f || g_vd.tripSec >= 120) {
       std::string summary = GetTripSummary();
       PostSubtitle(summary.c_str(), 10000);
-      Speak(summary.c_str());
+      // fix31: 熄火不主动播报行程总结 (结束页照常)
     }
   }
   wasEngineOn_ = on;
@@ -240,12 +244,11 @@ void GaugeBridge::WakeXiaozhi() {
   wakeFeedback_ = (uint8_t)WakeFeedback::Listening;
   wakeFeedbackSinceMs_ = millis();
   wakeFeedbackPending_ = true;
-  wakeEntry_ = true;  // v17: 唤醒进入，20 秒空闲回落生效
-  userPageOverride_ = false;  // fix24: 再次唤醒恢复切小智页
-  uiEnterXiaozhiPage();
+  wakeEntry_ = false;  // fix31: 按钮后台对话, 不切小智页, 当前仪表页保持
+  userPageOverride_ = true;  // fix31: 对话期间不拉页 (语音切页命令仍可切)
   lastChatActivityMs_ = millis();
   Application::GetInstance().StartListening();
-  ESP_LOGI(TAG, "WakeXiaozhi: enter page 10, start listening");
+  ESP_LOGI(TAG, "WakeXiaozhi: background listening, page unchanged");
 }
 
 void GaugeBridge::EnterWifiConfigMode() {
@@ -591,24 +594,33 @@ void GaugeBridge::RegisterMcpTools() {
                 cJSON* json = cJSON_CreateObject();
                 cJSON_AddBoolToObject(json, "linked", s.linked);
                 cJSON_AddBoolToObject(json, "engine_on", s.engineOn);
-                // fix22 新鲜门控: ECU 未连时实时量一律 null, 不把冻结旧值念成实时。
-                auto addLive = [&](const char* k, float v) {
-                  if (s.linked) cJSON_AddNumberToObject(json, k, v);
+                // 单 PID 有效门控 (2026-12-19 审计修): linked 只证明有 PID 在
+                // 应答, 单个 PID 无数据时其值是 0/旧值, 必须 null 不念。
+                // pidValidMask = valid 且样本 <10 秒 (UpdateSnapshot 填)。
+                auto addLive = [&](const char* k, int idx, float v) {
+                  if (s.linked && (s.pidValidMask & (1u << idx)))
+                    cJSON_AddNumberToObject(json, k, v);
                   else cJSON_AddNullToObject(json, k);
                 };
-                addLive("speed_kmh", s.speedKmh);
-                addLive("rpm", s.rpm);
-                addLive("coolant_c", s.coolantC);
-                addLive("battery_v", s.batteryV);
-                addLive("inst_fuel_l100km", s.instFuel);
-                addLive("avg_fuel_l100km", s.avgFuel);
+                addLive("speed_kmh", P_SPEED, s.speedKmh);
+                addLive("rpm", P_RPM, s.rpm);
+                addLive("coolant_c", P_COOLANT, s.coolantC);
+                addLive("battery_v", P_VOLT, s.batteryV);
+                addLive("inst_fuel_l100km", P_MAF, s.instFuel);
+                if (s.avgFuel > 0.01f) cJSON_AddNumberToObject(json, "avg_fuel_l100km", s.avgFuel);
+                else cJSON_AddNullToObject(json, "avg_fuel_l100km");
                 cJSON_AddNumberToObject(json, "trip_km", s.tripKm);
                 cJSON_AddNumberToObject(json, "trip_sec", (double)s.tripSec);
                 cJSON_AddNumberToObject(json, "odo_km", s.odoKm);
-                cJSON_AddNumberToObject(json, "max_coolant_c", s.maxCoolantC);
-                cJSON_AddNumberToObject(json, "max_rpm", s.maxRpm);
-                cJSON_AddNumberToObject(json, "max_speed_kmh", s.maxSpeedKmh);
-                cJSON_AddNumberToObject(json, "dtc_count", s.dtcCount);
+                // 本趟最高值无样本 (0) 与存码未读到: null, 不念 0 冒充实测。
+                if (s.maxCoolantC > 0.01f) cJSON_AddNumberToObject(json, "max_coolant_c", s.maxCoolantC);
+                else cJSON_AddNullToObject(json, "max_coolant_c");
+                if (s.maxRpm > 0.01f) cJSON_AddNumberToObject(json, "max_rpm", s.maxRpm);
+                else cJSON_AddNullToObject(json, "max_rpm");
+                if (s.maxSpeedKmh > 0.01f) cJSON_AddNumberToObject(json, "max_speed_kmh", s.maxSpeedKmh);
+                else cJSON_AddNullToObject(json, "max_speed_kmh");
+                if (s.dtcReadOk) cJSON_AddNumberToObject(json, "dtc_count", s.dtcCount);
+                else cJSON_AddNullToObject(json, "dtc_count");
                 cJSON_AddBoolToObject(json, "dtc_read_ok", s.dtcReadOk);
                 // fix22: 存码口径。mil_on null=未知; 存码+灯未亮=历史残留, 非当前故障。
                 if (s.milState < 0) cJSON_AddNullToObject(json, "mil_on");
@@ -666,9 +678,16 @@ void GaugeBridge::RegisterMcpTools() {
                 addBoolFresh("blinker_left",s.lightsFresh,s.blinkerL);
                 addBoolFresh("blinker_right",s.lightsFresh,s.blinkerR);
                 addBoolFresh("headlight",s.lightsFresh,s.headlight);
-                cJSON_AddNumberToObject(json,"gps_sats_in_view",s.gpsSatsView);
-                cJSON_AddNumberToObject(json,"gps_sats_used",s.gpsSatsUsed);
-                cJSON_AddNumberToObject(json,"gps_snr_max",s.gpsSnrMax);
+                // GPS 无新鲜 NMEA (gpsAgeMs>10s/从未) 时卫星数是 0/旧值, 给 null。
+                if (s.gpsAgeMs <= 10000) {
+                  cJSON_AddNumberToObject(json,"gps_sats_in_view",s.gpsSatsView);
+                  cJSON_AddNumberToObject(json,"gps_sats_used",s.gpsSatsUsed);
+                  cJSON_AddNumberToObject(json,"gps_snr_max",s.gpsSnrMax);
+                } else {
+                  cJSON_AddNullToObject(json,"gps_sats_in_view");
+                  cJSON_AddNullToObject(json,"gps_sats_used");
+                  cJSON_AddNullToObject(json,"gps_snr_max");
+                }
                 if (s.hasGps) {
                   cJSON_AddNumberToObject(json,"gps_lat",s.gpsLat);
                   cJSON_AddNumberToObject(json,"gps_lon",s.gpsLon);
@@ -699,17 +718,21 @@ void GaugeBridge::RegisterMcpTools() {
                 std::string field = props["field"].value<std::string>();
                 GaugeSnapshot s = GetSnapshot();
                 char buf[64];
+                // 单 PID 有效门控: 该 PID 无数据/过期回 --, 不念 0/旧值。
+                auto pidOk = [&](int idx) {
+                  return s.linked && (s.pidValidMask & (1u << idx)) != 0;
+                };
                 if (field == "speed") {
-                  if (!s.linked) return std::string("--");
+                  if (!pidOk(P_SPEED)) return std::string("--");
                   snprintf(buf, sizeof buf, "车速 %.0f 公里每小时", s.speedKmh);
                 } else if (field == "rpm") {
-                  if (!s.linked) return std::string("--");
+                  if (!pidOk(P_RPM)) return std::string("--");
                   snprintf(buf, sizeof buf, "转速 %.0f 转", s.rpm);
                 } else if (field == "coolant") {
-                  if (!s.linked) return std::string("--");
+                  if (!pidOk(P_COOLANT)) return std::string("--");
                   snprintf(buf, sizeof buf, "水温 %.0f 度", s.coolantC);
                 } else if (field == "voltage") {
-                  if (!s.linked) return std::string("--");
+                  if (!pidOk(P_VOLT)) return std::string("--");
                   snprintf(buf, sizeof buf, "电压 %.1f 伏", s.batteryV);
                 } else if (field == "inst_fuel") {
                   if (!s.linked || s.instFuel <= 0.01f) return std::string("--");
@@ -761,9 +784,11 @@ void GaugeBridge::RegisterMcpTools() {
                   if (!s.gearFresh||s.gear<=0) return std::string("--");
                   snprintf(buf,sizeof buf,"档位 %s",s.gear==1?"P":s.gear==2?"R":s.gear==3?"N":"D");
                 } else if (field=="gps_sats") {
+                  if (s.gpsAgeMs > 10000) return std::string("--");
                   snprintf(buf,sizeof buf,"GPS可见卫星 %d 颗, 定位用星 %d 颗, %s",
                     s.gpsSatsView,s.gpsSatsUsed,s.hasGps?"已定位":"未定位");
                 } else if (field=="gps_snr") {
+                  if (s.gpsAgeMs > 10000) return std::string("--");
                   snprintf(buf,sizeof buf,"GPS最强信号 %d",s.gpsSnrMax);
                 } else if (field == "cabin_temp") {
                   if (!s.hasCabinTemp) return std::string("--");
@@ -908,4 +933,8 @@ void GaugeBridge::RegisterMcpTools() {
   // 驾驶扩展工具（电瓶/驾驶评分/0-100/油耗账本）与 OTA 工具。
   DriveExt_RegisterMcpTools();
   OtaGauge_RegisterMcpTools();
+}
+
+int gaugeWakeFeedbackState() {
+  return (int)GaugeBridge::GetInstance().GetWakeFeedback(nullptr);
 }

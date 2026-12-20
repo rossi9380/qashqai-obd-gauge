@@ -74,12 +74,15 @@ namespace deepsleep {
 static constexpr uint32_t kSleepAfterOffMs = 5UL * 60 * 1000;
 // 睡前 CAN 静默要求: 模块熄火后还会广播一阵, 静默 60 秒再睡,
 // 避免刚睡就被残余广播帧唤醒 (唤醒后走 park 路径 5 分钟再睡, 不丢)。
-static constexpr uint32_t kCanQuietMs = 60000;  // CAN 活跃 (60秒内有帧) 绝不睡
-// 注: 无强制上限。CAN 一直活跃就一直不睡 (宁可耗电不误睡);
-// 车上模块正常会休眠静默, 异常常发时靠用户拔电/串口 NOSLEEP。
+static constexpr uint32_t kCanQuietMs = 60000;  // CAN 静默 60 秒优先睡
+// fix28 (实车 2026-12-14): 结束页已出=熄火证据齐, 人坐车里开门等
+// CAN 帧一直刷静默计时, 屏永不息。CAN 活跃只推迟到上限: 熄火
+// 确认满 10 分钟且无转速/车速/充电 (硬门控在上) 强制睡, CAN 帧
+// 不无限刷新。行驶证据任一成立仍绝不睡 (硬门控先于本上限)。
 // park 路径 (CAN/按钮唤醒后无人打火, 或通电未启动): 活动静默
 // 5 分钟再睡。给开门拿东西/看仪表留足窗口, 也给台架烧录留窗口。
 static constexpr uint32_t kParkQuietMs = 5UL * 60 * 1000;
+static constexpr uint32_t kCanForceOffMs = 10UL * 60 * 1000;  // fix28 CAN 上限
 // 定时唤醒静默核查窗: 醒后 45 秒无 CAN 帧/链路/新鲜电压/活动
 // 即再睡 (不跑满 park 5 分钟, 压低周期唤醒平均电流; 45 秒足够
 // OBD 轮询/CAN 广播露头, 与 fix23 原核查窗一致)。
@@ -89,6 +92,11 @@ static constexpr uint32_t kTimerWakeSec = 30UL * 60;
 // 充电电压门槛: >13.0V 绝不睡 (用户硬门禁; 运行约14.2V/熄火约12.6V)。
 // 同时是熄火低压证据门槛: 新鲜电压 <13.0V 才算发电机停转。
 static constexpr float kChargeVoltMinV = 13.0f;
+// fix30 P1: GPS 车速硬门控阈值。OBD 通信丢失/熄火证据锁存后车辆
+// 被拖行/溜车时 OBD 车速无新鲜样本, 旧判定三路径都可能睡。GPS
+// 新鲜车速 >3km/h (静止漂移速度噪声通常 <2km/h, 与 stopped 口径
+// 一致) 绝不睡, 含 park/定时唤醒路径; 陈旧 GPS 不作证据。
+static constexpr float kGpsMovingKmh = 3.0f;
 // 熄火确认证据时长 (fix21 时序保留): 新鲜 rpm=0 累计 >=3 秒
 // (结束页约熄火后 3 秒出) + 新鲜低压累计 >=2 秒。
 static constexpr uint32_t kStopRpmZeroMs = 3000;
@@ -166,6 +174,9 @@ struct SleepInputs {
   float speed = 0;
   bool voltValid = false;       // 电压 PID 新鲜有效
   float voltage = 0;
+  bool gpsSpeedValid = false;   // fix30: GPS 定位新鲜 (main 填, <2s)
+  float gpsSpeedKmh = 0;        // fix30: GPS 真速度 km/h
+  bool voiceActive = false;     // fix30: 小智聆听/说话/思考/连接中
   bool listening = false;       // CAN 监听模式
   bool selfTest = false;
   bool farewellActive = false;  // 结束页显示中
@@ -193,6 +204,11 @@ inline SleepReason decideSleep(const SleepInputs& in) {
   if (in.rpmValid && in.rpm > 0.0f) return SleepReason::NONE;  // 硬门禁: 转速>0 绝不睡
   if (in.speedValid && in.speed > 0.0f) return SleepReason::NONE;  // 硬门禁: 车速>0 绝不睡
   if (in.voltValid && in.voltage > kChargeVoltMinV) return SleepReason::NONE;
+  // fix30 P1 硬门禁: GPS 新鲜车速 >阈值绝不睡 (拖行/溜车/OBD 断链
+  // 行车), 先于三条路径; 语音活动中绝不睡 (聊天中途灭屏)。
+  if (in.gpsSpeedValid && in.gpsSpeedKmh > kGpsMovingKmh)
+    return SleepReason::NONE;
+  if (in.voiceActive) return SleepReason::NONE;
   // P1-01: 运转中/候选中绝不睡; 运转后仅通信丢失 (UNKNOWN 且
   // 跑过且无锁存熄火证据) 绝不睡, 等任意久都不睡。
   if (in.confidence == EngineConfidence::RUNNING ||
@@ -217,7 +233,7 @@ inline SleepReason decideSleep(const SleepInputs& in) {
     if (!in.stopEvidenceLatched) return SleepReason::NONE;
     const uint32_t offAge = in.nowMs - in.engOffEdgeMs;
     if (offAge >= kSleepAfterOffMs && actQuiet >= kSleepAfterOffMs &&
-        canQuiet >= kCanQuietMs)
+        (canQuiet >= kCanQuietMs || offAge >= kCanForceOffMs))
       return SleepReason::OFF_EDGE;
     return SleepReason::NONE;  // 熄火路径未到点不走 park (避免提前)
   }
@@ -256,6 +272,7 @@ struct SilentInputs {
   bool linked = false;        // ECU 链路在线
   bool voltFresh = false;     // 新鲜电压样本 (ECU 在应答 = 车醒着)
   bool activity = false;      // 按钮/串口命令活动
+  bool gpsMoving = false;     // fix30: GPS 新鲜车速 >阈值 (车在动)
   EngineConfidence confidence = EngineConfidence::UNKNOWN;
 };
 
@@ -264,6 +281,7 @@ inline SilentOutcome decideSilentCheck(const SilentInputs& in) {
   // (钥匙 ON 未启动也算车醒着, 正常开机后走 park 路径)、
   // 按钮/串口、转速证据 (运转/候选)。
   if (in.canSeen || in.linked || in.voltFresh || in.activity ||
+      in.gpsMoving ||
       in.confidence == EngineConfidence::RUNNING ||
       in.confidence == EngineConfidence::STOP_CANDIDATE ||
       in.confidence == EngineConfidence::STOP_CONFIRMED)

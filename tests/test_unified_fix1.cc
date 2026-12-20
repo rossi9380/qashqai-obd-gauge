@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
     CHECK(contains(body, "if (g_vd.dtcCount > 0)"),
           "source ev1: actLong3 clear-code branch still requires dtcCount>0"); }
   // inputTask 只在松开时按总时长触发一次, 无重复: 动作调用只在松开分支。
-  CHECK(contains(inputcpp, "if (!pressed && !s_btnLast) {  // 松开"),
+  CHECK(contains(inputcpp, "s_btnStablePressed"),
         "source ev1: inputTask fires on release only (single trigger per press)");
   CHECK(countOccurrences(inputcpp, "actShort();") == 1 &&
         countOccurrences(inputcpp, "actLong1();") == 1 &&

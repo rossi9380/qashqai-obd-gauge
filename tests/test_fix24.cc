@@ -35,7 +35,7 @@ int main(int argc,char**argv){
   CHECK(has(b,"prev == GaugeChatState::Idle) wakeFeedbackPending_"),"only true wake pulls xiaozhi page");
   CHECK(has(b,"userPageOverride_ = (page != PAGE_XIAOZHI)"),"voice switch sets page override");
   CHECK(has(b,"userPageOverride_ = false;  // fix24: 对话结束"),"idle clears override");
-  CHECK(has(m,"!GaugeBridge::GetInstance().UserPageOverride()"),"main loop respects override");
+  CHECK(has(m,"fix31: 按钮触发只滴一声+横幅反馈, 不切小智页"),"fix31 main loop never pulls page");
   for (const char* f : {"load_pct","throttle_pct","intake_temp_c","maf_g_s","runtime_s","timing_deg","pedal_pct","stft_pct","ltft_pct","o2_b2_v","gear","door_fl_open","blinker_left","headlight","gps_sats_in_view","gps_sats_used","gps_snr_max","gps_lat","gps_course_deg","page_name","clock_source"})
     CHECK(has(b,f),f);
   CHECK(has(b,"pidValidMask"),"pid freshness mask");

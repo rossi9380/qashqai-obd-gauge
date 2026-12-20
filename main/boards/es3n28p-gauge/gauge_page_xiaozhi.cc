@@ -578,7 +578,9 @@ static void drawVehicleCard() {
   drawCjkSpr(tx, kCardRowY[2], buf, FONT_CJK_9, kMuted);
   // fix22 存码措辞: 未读到 ≠ 无码; 灯未亮显「存码N个·灯未亮」琥珀不吓人,
   // 灯亮才红显「故障灯亮·N个」。卡宽 92px, 9px 字约 8 字上限。
-  if (!g_vd.dtcReadOk || g_vd.dtcIncomplete) {
+  // fix30: 60s 新鲜度门 (同 GT7/vbpages): 旧码不显, 显 --。
+  if (!g_vd.dtcReadOk || g_vd.dtcIncomplete ||
+      (uint32_t)(millis() - g_vd.dtcReadMs) >= 60000) {
     snprintf(buf, sizeof buf, "存码 --");
     tft.fillCircle(tx - 4, kCardRowY[3] + 4, 2, kGrayDot);
     drawCjkSpr(tx, kCardRowY[3], buf, FONT_CJK_9, kMuted);
@@ -691,7 +693,8 @@ void drawXiaozhiPage() {
   GaugeBridge& bridge = GaugeBridge::GetInstance();
   bool online = bridge.IsOnline();
   GaugeChatState chat = bridge.GetChatState();
-  bool fault = g_vd.dtcReadOk && !g_vd.dtcIncomplete && g_vd.dtcCount > 0 && obdMilOn();  // fix22: 存码灯未亮不进故障态
+  bool fault = g_vd.dtcReadOk && !g_vd.dtcIncomplete && g_vd.dtcCount > 0 && obdMilOn() &&
+               (uint32_t)(millis() - g_vd.dtcReadMs) < 60000;  // fix22 存码灯未亮不进故障态; fix30 旧码不进故障态
   int hour = g_vd.clkValid ? g_vd.clkHour : 12;
   int cond = s_weather.hasData ? s_weather.cond : -1;
   CatPose pose = selectCatPose(online, chat, g_vd.cabinValid, g_vd.cabinTemp,

@@ -12,6 +12,12 @@
 static bool s_rawMode = true;  // 默认 RAW 原始帧输出
 static uint32_t s_lastFrameMs = 0;  // fix23 深度休眠: 最近任意帧时刻
 uint32_t canbusLastFrameMs() { return s_lastFrameMs; }
+static uint32_t s_lastBroadcastMs = 0;  // 最近广播帧 (非自身请求应答)
+uint32_t canbusLastBroadcastMs() { return s_lastBroadcastMs; }
+// 自身 OBD/UDS 请求的应答 ID: Mode01/DTC 0x7E8-0x7EF, UDS ABS 0x760/TPMS 0x778。
+static bool isOwnResponseId(uint32_t id) {
+  return (id >= 0x7E8 && id <= 0x7EF) || id == 0x760 || id == 0x778;
+}
 
 // ---------- DBC 信号提取 ----------
 static uint64_t sigLE(const uint8_t* d, uint8_t start, uint8_t len) {
@@ -112,6 +118,8 @@ const char* canbusGearStr(int8_t g) {
 
 void canbusDecode(const twai_message_t& msg) {
   s_lastFrameMs = millis();  // fix23: 任意帧都算总线活动 (含 OBD 应答)
+  if (!msg.extd && !isOwnResponseId(msg.identifier))
+    s_lastBroadcastMs = s_lastFrameMs;  // 广播帧单独记 (静默核查自身应答不算活动)
   if (msg.extd || msg.rtr) return;
   uint8_t d[8] = {0};
   uint8_t n = msg.data_length_code > 8 ? 8 : msg.data_length_code;

@@ -79,7 +79,7 @@ static void printHelp() {
   Serial.println("[CMD] FBCRC [x y w h] 帧缓冲 CRC32 (整帧+四象限, 或指定区域)");
   Serial.println("[CMD] FULLFLUSH    强制整屏刷新 (诊断混页/黑块用)");
   Serial.println("[CMD] WIFICFG      用户主动进配网模式 (开配网 AP，手机连 Xiaozhi-XXXX 配网)");
-  Serial.println("[CMD] WIFISAVE SSID 密码  保存 WiFi 到 NVS (如 WIFISAVE MiFi-961F 1234567890，重启后自动连接)");
+  Serial.println("[CMD] WIFISAVE <SSID> <密码> 保存 WiFi 到 NVS (均不含空格，重启后自动连接)");
   Serial.println("[CMD] GPSSTAT       GPS 接收统计 (NMEA 句数/校验错/末句年龄/定位/卫星/时间)");
   Serial.println("[CMD] GPSRAW [秒]   限时转发原始 NMEA (默认 30 秒, 上限 120; GPSRAW 0 关闭)");
   Serial.println("[CMD] USBPROBE      发一行带序号/时间戳的探针 (R-03 诊断)");
@@ -1055,7 +1055,11 @@ void doClearDtc() {
   if (snapN > 6) snapN = 6;
   for (int i = 0; i < snapN; i++) memcpy(snapCodes[i], g_vd.dtcCodes[i], 6);
   Serial.printf("[DTC] 清码中 (共 %d 个)...\n", g_vd.dtcCount);
-  if (obdClearDtc()) {
+  ObdDtcClearResult clearRes = obdClearDtcEx();
+  if (clearRes == ObdDtcClearResult::BUSY) {
+    Serial.println("[DTC] 正在读码, 清码未发送, 稍后重试");
+    uiShowAlert("正在读码, 稍后重试", C_AMBER);
+  } else if (clearRes == ObdDtcClearResult::OK) {
     tripLogDtcCodes(snapCodes, snapN);  // 清前快照的码 (冻结帧待 Mode 02 实现, 只存码)
     tripLogSummary();  // 成功后写本趟汇总
     // DTC-N11 (D2: 只改文案, 不新增 Mode 0A 读取): "清码成功"只表示复读回 0 码,
@@ -1132,6 +1136,7 @@ static bool s_warmDoneShown = false;
 static float s_fuelAccL = 0;      // 本趟累计耗油 L (点火时清零)
 static uint32_t s_lastFuelMs = 0;
 static float s_lastTripKm = 0;    // 审查 P2-2：上次采样时的本趟里程（算 odoKm 增量用）
+static float s_lastTripKmOdo = 0; // fix30: odo 同步基准 (与 trip 同口径, 见 derivedTask)
 static uint32_t s_lastOdoMs = 0;
 static uint32_t s_lastGpsSaveMs = 0;  // 审查 P2-3：上次保存 GPS 时间
 
@@ -1197,7 +1202,7 @@ static void engineStartEdge(uint32_t now) {
   g_vd.tripMaxObdSpeed = 0;
   g_vd.avgFuel = 0; g_vd.instFuel = 0;  // P0-2: 启动边沿补清
   s_fuelAccL = 0; s_lastFuelMs = 0;
-  s_lastOdoMs = 0; s_lastTripKm = 0;    // P0-2: OBD 积分基准清零
+  s_lastOdoMs = 0; s_lastTripKm = 0; s_lastTripKmOdo = 0;  // P0-2/fix30: 积分与 odo 基准清零
   s_lastTotalsMs = now; s_lastTotalsKm = g_persist.odoKm;  // P1-33 基准
   s_rpmZeroAccMs = 0; s_rpmZeroRpmMs = 0; s_startSamples = 0; s_startRpmMs = 0;
   s_voltLowAccMs = 0; s_voltLowVoltMs = 0;
@@ -1518,6 +1523,7 @@ static void derivedTask() {
     s_lastFuelMs = 0;
     s_lastOdoMs = 0;
     s_lastTripKm = g_vd.tripKm;
+    s_lastTripKmOdo = g_vd.tripKm;  // fix30: 监听期位移不补算 odo
     listenExitReeval(now);
     Serial.println("[TRIP] 出监听模式, 积分基准已重置");
   }
@@ -1602,23 +1608,23 @@ static void derivedTask() {
         g_vd.tripKm += g_vd.speed * dtH;  // Δd = v × Δt / 3600
       }
     }
-    float dTrip = g_vd.tripKm - s_lastTripKm;
-    // P2-41 GPS 跳点阈值: 与车速一致的上限。GPS 按 1Hz 更新, 单个定位点可含
-    // 1 秒路程, 故阈值时间窗取 max(dtH, 1 秒); 否则 72km/h 以上合法 GPS 点
-    // (1 秒 >20m) 会被误判为跳点丢弃, 累计里程在高速上停涨。
-    float dtHthr = dtH > (1.0f / 3600.0f) ? dtH : (1.0f / 3600.0f);
-    float jumpMax = g_vd.speed * dtHthr * 1.5f + 0.005f;
-    if (jumpMax < 0.02f) jumpMax = 0.02f;
-    // 静止 (OBD 车速 <1 且 GPS 速度 <2) 时不采 GPS 里程, 防静止漂移
-    bool stopped = (g_vd.speed < 1.0f) && (g_vd.gpsSpeed < 2.0f);
-    if (dTrip > 0 && dTrip < jumpMax && !stopped) {
-      g_persist.odoKm += dTrip;
-    }
     s_lastTripKm = g_vd.tripKm;
   } else if (!g_vd.engineOn) {
-    // 发动机未运转: 重置积分基准 (GPS/OBD 状态一起清零, 见启动边沿 trackClear)
+    // 发动机未运转: 重置 OBD 积分基准 (见启动边沿 trackClear)。
+    // s_lastTripKm 不在此重置: fix30 口径统一后 odo 增量在下方
+    // 独立累计, 熄火拖行/GPS 位移 trip 与 odo 同步增长。
     s_lastOdoMs = 0;
-    s_lastTripKm = g_vd.tripKm;
+  }
+  // fix30 tripKm/odoKm 口径统一: 旧实现 tripKm 在 sensors 按
+  // GPS 门控 (速度/HDOP/尖峰/静止) 累计, odoKm 在此再过一遍
+  // jumpMax+stopped+engineOn 三重二次门控, 两表长期分叉 (高速
+  // GPS 步长被 jumpMax 丢、熄火位移只进 trip)。现单一口径:
+  // tripKm 的每一笔增量 (已在源头过门控) 同步进 odoKm, 不再
+  // 二次过滤; 监听期冻结基准不补算 (出监听已重置 s_lastTripKm)。
+  if (!listening) {
+    float dTrip = g_vd.tripKm - s_lastTripKmOdo;
+    if (dTrip > 0) g_persist.odoKm += dTrip;
+    s_lastTripKmOdo = g_vd.tripKm;
   }
   // (listening 时两个基准都冻结, 出监听时统一重置, 不补算监听期间的时间差)
 
@@ -1692,8 +1698,11 @@ static void derivedTask() {
       Serial.println("[WARM] 水温 30s 未到, 按冷启动处理");
     }
   }
-  // 暖车完成 (水温到 60, 横幅由 ui 在 3 秒内闪「暖车完成」; 水温须有效, 不用过期值)
-  if (g_vd.warmActive && obdPidValid(P_COOLANT) && g_vd.coolant >= 60 && !s_warmDoneShown) {
+  // fix31 暖车成功 OR: 运行满 2 分钟 或 水温到 60, 满一个即成功
+  // (横幅由 ui 闪 3 秒; 不语音播报不切页, 见 drive_ext)
+  if (g_vd.warmActive && !s_warmDoneShown &&
+      ((obdPidValid(P_COOLANT) && g_vd.coolant >= 60) ||
+       (g_vd.engineStartMs != 0 && (int32_t)(now - g_vd.engineStartMs) >= 120000))) {
     g_vd.warmActive = false;
     s_warmDoneShown = true;
     Serial.println("[WARM] 暖车完成");
@@ -1778,6 +1787,23 @@ static void derivedTask() {
     in.voltValid = obdPidValid(P_VOLT) &&
                    (int32_t)(now - obdPidLastOkMs(P_VOLT)) < 3000;
     in.voltage = g_vd.voltage;
+    // fix30 P1: GPS 新鲜车速硬门控 + 语音活动计活动。
+    {
+      uint32_t lastFix = gpsLastFixMs();
+      in.gpsSpeedValid = g_vd.gpsFix && lastFix != 0 &&
+                         (int32_t)(now - lastFix) < 2000;
+      in.gpsSpeedKmh = g_vd.gpsSpeed;
+      GaugeChatState chat = GaugeBridge::GetInstance().GetChatState();
+      in.voiceActive = chat == GaugeChatState::Listening ||
+                       chat == GaugeChatState::Speaking ||
+                       chat == GaugeChatState::Thinking ||
+                       chat == GaugeChatState::Connecting;
+      // 聊天期间持续刷新活动时刻: 聊完还要静默满 5 分钟才睡,
+      // 不会一结束对话就满足静默条件立即睡。
+      static uint32_t s_lastVoiceMs = 0;
+      if (in.voiceActive) s_lastVoiceMs = now;
+      if (s_lastVoiceMs > s_lastSerialCmdMs) s_lastSerialCmdMs = s_lastVoiceMs;
+    }
     in.listening = (g_mode == MODE_CAN_LISTEN);
     in.selfTest = g_selfTest;
     in.farewellActive = uiFarewellActive();
@@ -1800,6 +1826,8 @@ static void derivedTask() {
       si.linked = g_vd.linked;
       si.voltFresh = in.voltValid;
       si.activity = in.lastActivityMs != 0;
+      si.gpsMoving = in.gpsSpeedValid &&
+                     in.gpsSpeedKmh > deepsleep::kGpsMovingKmh;
       si.confidence = s_confidence;
       deepsleep::SilentOutcome outcome = deepsleep::decideSilentCheck(si);
       if (outcome == deepsleep::SilentOutcome::EXIT_ACTIVITY) {
@@ -1902,8 +1930,7 @@ static void gaugeTaskLoop() {
   if (GaugeBridge::GetInstance().TakeWakeFeedbackPending() &&
       !deepSleepSilentActive()) {
     audioPageBeep();
-    // fix24: 语音已切仪表页停留时不拉回小智页 (只滴一声)
-    if (g_page != PAGE_XIAOZHI && !GaugeBridge::GetInstance().UserPageOverride()) uiEnterXiaozhiPage();
+    // fix31: 按钮触发只滴一声+横幅反馈, 不切小智页
     GaugeBridge::GetInstance().OnChatActivity();
   }
   inputTask();       // 单按钮 IO3 状态机 (短按/长按 1 秒/长按 3 秒)
@@ -2000,7 +2027,15 @@ static void gaugeTask(void* arg) {
         }
       }
     }
-    vTaskDelay(pdMS_TO_TICKS(2));
+    // fix29 C2: CONFIG_FREERTOS_HZ=100 时 pdMS_TO_TICKS(2)=0,
+    // vTaskDelay(0) 不让出 CPU, 本任务 (优先级 5) 忙等空转抢占
+    // 低优先级任务。保底 1 tick: HZ=100 时让出到下一 tick 边界
+    // (0-10ms), HZ 提高后仍为 2ms。循环职责是串口/按键/OBD/GPS
+    // 轮询 + uiTask (自身 33ms 门控 30fps), 多等 <=10ms 不降帧率;
+    // 按键已改边沿锁存 (input.cpp fix29 C1), 轮询变疏不丢短按。
+    TickType_t loopDelay = pdMS_TO_TICKS(2);
+    if (loopDelay == 0) loopDelay = 1;
+    vTaskDelay(loopDelay);
   }
 }
 

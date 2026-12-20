@@ -15,7 +15,7 @@
 - **CAN listening (listen-only)**: gear position, doors, turn signals and other broadcast signals OBD cannot read; record and export raw frames to calibrate new signals yourself.
 - **Alarms you can hear**: distinct beep patterns + subtitle banners for warm-up, over-rev, and coolant/voltage faults; new DTCs show a banner without beeping.
 - **DTC clearing with triple protection**: only at speed 0 with ignition on and engine off; codes are saved to the trip log before clearing and re-read afterwards.
-- **Voice assistant page**: default wake word "你好小智" ("Ni Hao Xiao Zhi"), or long-press the button. Voice page-switching, data queries, DTC explanations, memos and trip summaries are wired up in code (needs network access to a XiaoZhi server — see Known Issues).
+- **Voice assistant page (quiet mode)**: wake word is disabled by default (no false triggers from music); long-press the button for 1 s to talk in the background without leaving the current gauge page, with a top banner showing listening/thinking/not-heard. Automatic events (alarms, engine-off, warm-up) never speak or switch pages on their own — banner/beeps/summary page only. Voice page-switching, data queries, DTC explanations, memos and trip summaries are wired up in code (needs network access to a XiaoZhi server — see Known Issues). To enable a wake word, see Manual 5.2.
 - **Weather & clock**: public Open-Meteo API, no key needed; city from GPS fix, with a configurable default city (Beijing) when there is no fix.
 - **Details**: auto day/night brightness by GPS time, onboard RGB LED follows RPM, DS18B20 cabin temperature, ignition-off farewell screen with trip summary, birthday greeting (set your own), trip logs in onboard LittleFS.
 - **GPS full-info page**: live track with auto aspect-fit scaling, mini compass that rotates with heading, HDOP accuracy, 2D/3D, GPS/BeiDou per-constellation satellite counts, per-satellite signal bars, GPS vs OBD speed comparison, clock-source indicator, and a stored parking position with distance/bearing.
@@ -93,7 +93,7 @@ Host tests (no board needed): `bash tests/run_tests.sh`.
 
 - **Which data a page shows**: page drawing in `main/boards/es3n28p-gauge/gauge/ui.cpp`, `vbpages.cpp`, `gt7themes.cpp`; data definitions in `gauge/data.h`.
 - **PIDs / data sources**: OBD polling in `gauge/obd.cpp`, CAN broadcast decoding in `gauge/canbus.cpp`. Record with CAN listening first, then write the decoder.
-- **Wake word**: edit `main/boards/es3n28p-gauge/config.json`, rebuild, and **re-flash the assets partition**.
+- **Wake word (off by default)**: edit `main/boards/es3n28p-gauge/config.json` (remove `CONFIG_WAKE_WORD_DISABLED=y`, see Manual 5.2), rebuild, and **re-flash the assets partition**.
 - **Voice server**: `CONFIG_OTA_URL` in `main/Kconfig.projbuild` (defaults to the upstream XiaoZhi service); firmware rebuild only.
 - **Default weather city**: `kDefaultLat/kDefaultLon` in `gauge/netfetch.cpp` (Beijing by default); firmware rebuild only.
 - **Your own home service**: fetch in `netfetch.cpp`, fill `HomeSnapshot`, feed the XiaoZhi page — see the manual.
@@ -106,7 +106,8 @@ Host tests (no board needed): `bash tests/run_tests.sh`.
 - **Deep sleep**: 5 minutes after engine-off the board deep-sleeps (GPS/LCD/RGB/amplifier powered down; timer wake is silent); door/button/timer wake paths are implemented but not yet verified in the car. A lost OBD/CAN link alone never triggers sleep — fresh zero RPM + zero speed + low voltage evidence is required.
 - **Clock**: GPS/network dual-source with fallback; `--:--` when neither is available. Stored DTCs with the MIL off show as stored codes, not an active fault.
 - **R-03 serial issue shelved**: USB CDC serial debugging is occasionally flaky; diagnostics page keeps the counters. It does not affect in-car use; reopen the serial port or reset and retry.
-- **Voice needs network**: wake word, conversation, and voice tools depend on a XiaoZhi server and in-car WiFi (e.g. a mobile hotspot). Offline, only the gauge and local alarms work. Voice tools are wired in code but not fully road-tested.
+- **Voice needs network**: conversation and voice tools depend on a XiaoZhi server and in-car WiFi (e.g. a mobile hotspot). Offline, only the gauge and local alarms work. Voice tools are wired in code but not fully road-tested.
+- **This version, road-test pending**: no false triggers from music, long-press background replies without page switching, silent warm-up completion (2 min or 60 °C), no reboot on mobile WiFi, screen-off 10 min after engine-off, deep-sleep wake, voice/track — bench/host verified, not yet road-verified.
 - **Home card unconfigured**: shows no home data by default. Controlling home lights etc. is **not** implemented — do not treat it as a feature.
 - **No supercapacitor**: instant power-off at ignition off, no delayed shutdown. Trip-distance-gated values (e.g. average consumption) showing `--` while parked is normal.
 

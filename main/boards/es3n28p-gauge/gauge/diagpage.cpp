@@ -671,7 +671,10 @@ static void resolveRow(const DiagRow& r, char* buf, size_t n, DiagStatus& st) {
       uint32_t mn = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
       fmtMemKB(heap_caps_get_free_size(MALLOC_CAP_INTERNAL), b, sizeof b);
       fmtMemKB(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), c, sizeof c);
-      snprintf(buf, n, "HEAP %s MIN %lu LARG %s", b, (unsigned long)mn, c);
+      // fix30 标签截断: MIN 原始字节使整行 27 字超右栏宽, LARG 值
+      // 尾字被栏边截掉 (实拍 "LARG 25" 缺 K)。MIN 改 KB 显示。
+      snprintf(buf, n, "HEAP %s MIN %luK LARG %s", b,
+               (unsigned long)(mn / 1024), c);
       st = mn < 8192 ? DIAG_WARN : DIAG_OK;
       return;
     }

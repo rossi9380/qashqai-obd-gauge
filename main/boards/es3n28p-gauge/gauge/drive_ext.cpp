@@ -216,7 +216,7 @@ static void driveExtTick1s() {
     storeSaveDriveExt();
     char buf[48];
     snprintf(buf, sizeof buf, "零百加速 %.1f 秒", g_vd.accelResult);
-    GaugeBridge::GetInstance().Speak(buf);
+    // fix31: 0-100 完成不主动播报
     Serial.printf("[%s] 0-100: %.1f 秒%s\n", TAG, g_vd.accelResult,
                   isBest ? " (最好成绩)" : "");
   }
@@ -226,11 +226,10 @@ static void driveExtTick1s() {
   // main.cpp 在水温到 60 时置 warmActive=false (并由 ui 闪 3 秒"暖车完成"横幅);
   // 熄火时 warmActive 也变 false, 故须 engineOn 门控, 否则熄火会误报一句。
   // 热启动: 启动边沿水温已 ≥60 时 warmActive 本就 false, 无边沿, 不触发。
-  if (s_prevWarmActive && !g_vd.warmActive && engOn && !s_warmSpokenTrip &&
-      obdPidValid(P_COOLANT) && g_vd.coolant >= 60) {
+  if (s_prevWarmActive && !g_vd.warmActive && engOn && !s_warmSpokenTrip) {
     s_warmSpokenTrip = true;
-    GaugeBridge::GetInstance().Speak("暖车完成");
-    Serial.printf("[%s] 暖车完成 (水温 %.0f℃)\n", TAG, g_vd.coolant);
+    // fix31: 暖车完了不语音播报、不切小智页, 只留横幅
+    Serial.printf("[%s] 暖车完成 (水温 %.0f℃, 静默)\n", TAG, g_vd.coolant);
   }
   s_prevWarmActive = g_vd.warmActive;
 
@@ -398,7 +397,13 @@ void DriveExt_RegisterMcpTools() {
                   } else if (strncmp(line.c_str(), "# TRIP END", 10) == 0) {
                     lastTripEnd = line.c_str();
                   } else if (line[0] != '#') {
-                    if (nData < 60) dataLines[nData++] = line.c_str();
+                    // 最近 60 行 (2026-12-19 审计修: 旧逻辑只留最早 60 行,
+                    // 日志越攒越旧); 满时左移丢最旧, 与故障码行同口径。
+                    if (nData >= 60) {
+                      for (int i = 1; i < 60; i++) dataLines[i - 1] = dataLines[i];
+                      nData--;
+                    }
+                    dataLines[nData++] = line.c_str();
                   }
                 }
                 f.close();

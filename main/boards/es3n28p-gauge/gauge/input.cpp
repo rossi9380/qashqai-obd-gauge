@@ -11,6 +11,7 @@
 #include "audio.h"     // 切页音效 (2026-12-08: 短按切页成功响一声 OGG_POPUP)
 #include "gauge_bridge.h"  // 二期：长按 1 秒唤醒小智
 #include "config.h"        // 引脚唯一出处 (板级 config.h)
+#include <driver/gpio.h>   // fix29 C1: ISR 内 gpio_get_level 读 IO3 边沿电平
 
 NavState g_nav;
 uint16_t inputLong1Ms = 1000;
@@ -100,27 +101,122 @@ static void actLong3() {
 }
 
 // ---------------- IO3 状态机 ----------------
-static bool s_btnLast = true;  // INPUT_PULLUP: HIGH=松开
-static uint32_t s_btnDownMs = 0;
+// fix29 C1: 原轮询 + dur>=50ms 门槛丢短按——20-49ms 的真实点按被当抖动
+// 忽略, 且按下+松开都落在两次轮询之间时整下丢失 (gauge 循环一轮含
+// UI/OBD, 间隔可达数十 ms; fix29 C2 后每轮还至少让出 1 tick)。
+// 改为边沿锁存: CHANGE 中断把每个边沿的时刻+电平锁进环形队列,
+// inputTask 按时间戳回放去抖, 轮询间隔不再影响捕获:
+//   - 相邻边沿间隔 <kBtnDebounceMs 的一串边沿算一个抖动簇, 簇静默
+//     >=kBtnDebounceMs 后按簇末电平确认; 簇末电平回到原稳定态 =
+//     纯抖动/毛刺, 不产生动作 (防误触不靠拉长最短按压)。
+//   - 按压时长 = 松开簇首边沿 - 按下簇首边沿 (抖动不虚增时长,
+//     1s/3s 长按边界口径不变)。
+//   - 最短有效按压 kBtnMinPressMs=20ms: 20-49ms 点按恢复为短按,
+//     <20ms 仍按毛刺忽略。两次点按间隔 <12ms 会并成一下——人手
+//     做不到, 与抖动不可区分, 按抖动处理。
+static constexpr uint32_t kBtnDebounceMs = 12;
+static constexpr uint32_t kBtnMinPressMs = 20;
+struct BtnEdge {
+  uint32_t ms;
+  bool pressed;  // INPUT_PULLUP: LOW=按下
+};
+// fix30: 16->64 沿。抖动簇一簇可达十余沿, gauge 循环被 OBD
+// 窗口/渲染占住数十 ms 时 15 沿易溢出整下作废; 64 沿 (每沿
+// 8B 共 512B) 覆盖数簇抖动+连按, 溢出重同步逻辑不变。
+static constexpr uint8_t kBtnEdgeCap = 64;  // 留一格判空, 实际存 63 沿
+static volatile BtnEdge s_btnEdges[kBtnEdgeCap];
+static volatile uint8_t s_btnEdgeHead = 0;  // ISR 写
+static volatile uint8_t s_btnEdgeTail = 0;  // inputTask 读
+static volatile bool s_btnEdgeOverflow = false;
+
+static void IRAM_ATTR btnPushEdge(bool pressed) {
+  uint8_t next = (uint8_t)((s_btnEdgeHead + 1) % kBtnEdgeCap);
+  if (next == s_btnEdgeTail) {  // 满: 丢沿并标记, inputTask 重同步
+    s_btnEdgeOverflow = true;
+    return;
+  }
+  s_btnEdges[s_btnEdgeHead].ms = millis();
+  s_btnEdges[s_btnEdgeHead].pressed = pressed;
+  s_btnEdgeHead = next;
+}
+static void IRAM_ATTR btnIsr() {
+  btnPushEdge(gpio_get_level((gpio_num_t)BTN_PIN) == 0);
+}
+
+static bool s_btnStablePressed = false;  // 去抖确认后的稳定态 (初值松开)
+static uint32_t s_btnDownMs = 0;         // 按下簇首边沿时刻
+static bool s_btnDownValid = false;      // s_btnDownMs 是否来自真实按下簇
+static bool s_btnClusterActive = false;
+static uint32_t s_btnClusterStartMs = 0;
+static uint32_t s_btnClusterLastMs = 0;
+static bool s_btnClusterFinalPressed = false;
 static uint32_t s_lastActivityMs = 0;  // fix23
 uint32_t inputLastActivityMs() { return s_lastActivityMs; }
 
+static void btnConfirmCluster() {
+  if (!s_btnClusterActive) return;
+  s_btnClusterActive = false;
+  if (s_btnClusterFinalPressed == s_btnStablePressed) return;  // 纯抖动/毛刺
+  s_btnStablePressed = s_btnClusterFinalPressed;
+  if (s_btnStablePressed) {  // 按下确认
+    s_btnDownMs = s_btnClusterStartMs;
+    s_btnDownValid = true;
+    s_lastActivityMs = s_btnClusterStartMs;  // fix23: 记真实按下时刻
+    return;
+  }
+  // 松开确认: 动作按总按住时长判定 (避免 3 秒长按在 1 秒处先触发
+  // 长按 1 秒的冲突): 20ms-1s 短按 / 1-3s 长按 1 秒 / >=3s 长按 3 秒。
+  if (!s_btnDownValid) return;  // 重同步后无按下起点, 不猜时长不动作
+  s_btnDownValid = false;
+  uint32_t dur = s_btnClusterStartMs - s_btnDownMs;
+  if (dur >= kBtnMinPressMs && dur < inputLong1Ms) actShort();
+  else if (dur >= inputLong1Ms && dur < inputLong3Ms) actLong1();
+  else if (dur >= inputLong3Ms) actLong3();
+}
+
 void inputTask() {
-  // 动作按松开时的总按住时长判定 (避免 3 秒长按在 1 秒处先触发长按 1 秒的冲突):
-  //   <1s 短按 / 1-3s 长按 1 秒 / >=3s 长按 3 秒; <50ms 抖动忽略
-  bool pressed = digitalRead(BTN_PIN) == LOW;
-  uint32_t now = millis();
-  if (pressed && s_btnLast) {  // 按下
-    s_btnDownMs = now;
-    s_lastActivityMs = now;  // fix23
+  if (s_btnEdgeOverflow) {
+    // 边沿丢失过 (抖动风暴或任务长时间没跑): 丢弃队列与未确认簇,
+    // 按当前电平重同步稳定态; 按下起点作废, 本次松开不触发动作,
+    // 免得把残缺时长误判成短按/长按。
+    s_btnEdgeOverflow = false;
+    s_btnEdgeTail = s_btnEdgeHead;
+    s_btnClusterActive = false;
+    s_btnDownValid = false;
+    s_btnStablePressed = digitalRead(BTN_PIN) == LOW;
+    if (s_btnStablePressed) s_lastActivityMs = millis();
+    return;
   }
-  if (!pressed && !s_btnLast) {  // 松开
-    uint32_t dur = now - s_btnDownMs;
-    if (dur >= 50 && dur < inputLong1Ms) actShort();
-    else if (dur >= inputLong1Ms && dur < inputLong3Ms) actLong1();
-    else if (dur >= inputLong3Ms) actLong3();
+  while (s_btnEdgeTail != s_btnEdgeHead) {
+    BtnEdge e;
+    e.ms = s_btnEdges[s_btnEdgeTail].ms;
+    e.pressed = s_btnEdges[s_btnEdgeTail].pressed;
+    s_btnEdgeTail = (uint8_t)((s_btnEdgeTail + 1) % kBtnEdgeCap);
+    if (!s_btnClusterActive) {
+      if (e.pressed == s_btnStablePressed) continue;  // 孤立同态沿忽略
+      s_btnClusterActive = true;
+      s_btnClusterStartMs = e.ms;
+      s_btnClusterLastMs = e.ms;
+      s_btnClusterFinalPressed = e.pressed;
+    } else if ((uint32_t)(e.ms - s_btnClusterLastMs) < kBtnDebounceMs) {
+      s_btnClusterLastMs = e.ms;  // 簇内抖动: 只更新末沿/末电平
+      s_btnClusterFinalPressed = e.pressed;
+    } else {
+      btnConfirmCluster();  // 上一簇已静默够久, 先确认再开新簇
+      if (e.pressed != s_btnStablePressed) {
+        s_btnClusterActive = true;
+        s_btnClusterStartMs = e.ms;
+        s_btnClusterLastMs = e.ms;
+        s_btnClusterFinalPressed = e.pressed;
+      }
+    }
   }
-  s_btnLast = !pressed;
+  // 最后一簇静默 >=去抖窗即确认 (长按的按下确认、松开动作都在此落地,
+  // 最多比真实边沿晚一轮轮询 + 12ms)。
+  if (s_btnClusterActive &&
+      (uint32_t)(millis() - s_btnClusterLastMs) >= kBtnDebounceMs) {
+    btnConfirmCluster();
+  }
 }
 
 // ---------------- BOOT 键 (桌面调试切页) ----------------
@@ -162,5 +258,10 @@ void inputBootTask() {
 void inputBegin() {
   pinMode(BTN_PIN, INPUT_PULLUP);
   pinMode(BOOT_PIN, INPUT_PULLUP);
+  // fix29 C1: IO3 双边沿锁存 (见上方状态机说明)。
+  attachInterrupt(digitalPinToInterrupt(BTN_PIN), btnIsr, CHANGE);
+  // 开机时已按住: 无边沿可锁, 补一个按下沿, 与原轮询首轮见到按下
+  // 等价 (时长从开机起算); 松开沿随后由中断正常锁存。
+  if (digitalRead(BTN_PIN) == LOW) btnPushEdge(true);
   attachInterrupt(digitalPinToInterrupt(BOOT_PIN), bootIsr, FALLING);
 }

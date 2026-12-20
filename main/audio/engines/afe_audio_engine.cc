@@ -72,6 +72,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     char* wakenet_model_name = nullptr;
     char* multinet_model_name = nullptr;
+#if CONFIG_WAKE_WORD_DISABLED
+    // fix31b: assets partition may still carry MultiNet; config alone did
+    // not stop the AFE engine from loading it and Idle re-enabling
+    // detection (music false-triggered). Skip detector selection entirely;
+    // AFE stays for VAD voice processing, button triggers listening.
+    ESP_LOGI(TAG, "Wake word disabled by config, detector not loaded");
+#else
     if (models_ != nullptr && models_->num > 0) {
         wakenet_model_name = esp_srmodel_filter(models_, ESP_WN_PREFIX, nullptr);
         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
@@ -79,6 +86,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
         }
     }
+#endif
 
     if (multinet_model_name != nullptr) {
         wake_detector_ = WakeDetector::kMultiNet;

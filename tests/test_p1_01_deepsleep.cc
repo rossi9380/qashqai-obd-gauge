@@ -270,13 +270,13 @@ int main(int argc, char** argv) {
           s.sleptAt - s.lastOffAt <= 320000,
           "true-off: sleep ~5min after off edge");
   }
-  // ---- 真熄火但 CAN 一直活跃: 不睡 (无强制上限, 保留) ----
+  // ---- fix28 真熄火 CAN 一直活跃: 10分钟上限强制睡 ----
   {
     Sim s; s.startEngine();
     s.run(10000, 0, 0, 12.6f, true);  // 确认熄火
     CHECK(s.offCount == 1, "can-active: off confirmed");
     s.run(3600000, 0, 0, 12.6f, true);  // 模块一直广播/应答 1 小时
-    CHECK(s.slept == SleepReason::NONE, "can-active: never sleeps, no force");
+    CHECK(s.slept == SleepReason::OFF_EDGE, "fix28 can-active forced at cap");
   }
   // ---- 滑行熄火: 车速新鲜 >0 不确认, 停稳后才确认 ----
   {

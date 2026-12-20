@@ -20,6 +20,7 @@
 #include "vbpages.h"   // V-B: 弧形/弧形新页/健康/GPS 四页 (drawPage 分发用)
 #include "audio.h"    // fix21: 滴滴横幅读 audioAlarmKind (与滴滴同触发同优先级)
 #include "netfetch.h" // fix21: 进小智页立即拉家里数据 (netfetchKick)
+int gaugeWakeFeedbackState();  // fix31: 桥侧实现, 0无1聆听2思考3没听清
 #include <TFT_eSPI.h>
 #include <cmath>  // 二期：fabsf（IDF 6.1 下 Arduino.h 不再间接带入）
 #include <driver/ledc.h>
@@ -4020,13 +4021,14 @@ void uiDrawBanners() {
   static bool s_wasWarm = false;
   static uint32_t s_warmDoneAt = 0;
   static uint8_t s_lastKind = 255;
+  // fix31: 暖车横幅跟 warmActive (2分钟或60℃任一成功即结束)
   bool warmNow = g_mode == MODE_NORMAL && !g_selfTest &&
-      g_vd.rpm > 100 && g_vd.coolant > -20 && g_vd.coolant < 60;
-  if (!warmNow && s_wasWarm && g_vd.coolant >= 60 && g_vd.rpm > 100)
+      g_vd.warmActive && g_vd.rpm > 100;
+  if (!warmNow && s_wasWarm && g_vd.rpm > 100)
     s_warmDoneAt = millis();
   s_wasWarm = warmNow;
   bool warmDone = (s_warmDoneAt != 0 && millis() - s_warmDoneAt < 3000 &&
-      g_vd.coolant >= 60 && g_mode == MODE_NORMAL && !g_selfTest);
+      g_mode == MODE_NORMAL && !g_selfTest);
   // V-A 2026-12-05: 暖车时若驾驶状态图标亮起 (转向灯/大灯), 优先显示图标,
   // 不画暖车横幅 (横幅与图标同在顶栏中部且后画, 会盖住转向灯, 修复 3 将白做)。
   // 仅亮起时让位; 0x453 听到但灯全灭 (暗色图标) 时横幅照常显示。
@@ -4035,7 +4037,10 @@ void uiDrawBanners() {
   bool driveIconLit = canbusHeard(0x453) &&
       (g_bc.blinkerL || g_bc.blinkerR || g_bc.headlight);
   uint8_t kind = 0;
-  if (beepBannerActive()) kind = 5;  // fix21: 滴滴横幅优先于告警/暖车横幅
+  // fix31: 后台对话反馈横幅 (当前页保持, 不切小智页)
+  int wf = gaugeWakeFeedbackState();
+  if (wf != 0 && g_page != PAGE_XIAOZHI) kind = 6;
+  else if (beepBannerActive()) kind = 5;  // fix21: 滴滴横幅优先于告警/暖车横幅
   else if (s_alertActive) kind = 2;
   else if (warmNow && !driveIconLit) kind = 3;
   else if (warmDone && !driveIconLit) kind = 4;
@@ -4044,7 +4049,19 @@ void uiDrawBanners() {
   int oldBX = s_bannerX, oldBW = s_bannerW;
   bool kindChanged = (kind != s_lastKind);
   s_lastKind = kind;
-  if (kind == 5) drawBeepBanner();  // fix21
+  if (kind == 6) {
+    const char* txt = wf == 1 ? "我在听"
+                    : wf == 2 ? "思考中" : "没听清";
+    uint16_t col = wf == 1 ? C_GREEN
+                 : wf == 2 ? C_AMBER : TFT_RED;
+    int w = cjkStrWidth(txt, FONT_CJK_9) + 16;
+    int x = (320 - w) / 2;
+    if (g_page == PAGE_VB_ARC2 && x + w > 220) x = 220 - w;
+    tft.fillRoundRect(x, 4, w, 16, 8, col);
+    drawCjkSpr(x + 8, 7, txt, FONT_CJK_9, TFT_BLACK);
+    s_bannerX = x; s_bannerW = w;
+  }
+  else if (kind == 5) drawBeepBanner();  // fix21
   else if (kind == 2) drawAlertBanner();
   else if (kind == 3) drawWarmBanner();
   else if (kind == 4) {

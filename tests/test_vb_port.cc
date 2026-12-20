@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
   CHECK(contains(storeCpp, "\"mig3take\""), "store.cpp v3 uses mig3take marker");
   CHECK(contains(storeCpp, "\"mig4src\""), "store.cpp v4 uses mig4src marker");
   CHECK(contains(storeCpp, "\"mig4take\""), "store.cpp v4 uses mig4take marker");
-  // 生日逻辑未动（10 月 18 日仍由 NVS birth 键管，迁移只碰 lastPage）。
+  // 生日逻辑未动（仍由 NVS birth 键管，迁移只碰 lastPage）。
   CHECK(contains(storeCpp, "\"birth\""), "store.cpp keeps birth key");
 
   // ---- 3. V-B 四页规则 ----

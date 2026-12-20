@@ -41,10 +41,12 @@ int main(int argc, char** argv) {
   { auto in = base(); in.engOffEdgeMs = in.nowMs - 299000;
     in.lastCanMs = in.nowMs - 120000;
     CHECK(decideSleep(in) == SleepReason::NONE, "off edge 4min59s no sleep"); }
-  // CAN 活跃绝不睡, 无强制上限 (熄火1小时CAN仍活跃也不睡)
-  { auto in = base(); in.engOffEdgeMs = in.nowMs - 3600000;
+  // fix28: CAN 活跃推迟但有上限 (熄火9分钟CAN活跃不睡, 满10分钟强制睡)
+  { auto in = base(); in.engOffEdgeMs = in.nowMs - 540000;
     in.lastCanMs = in.nowMs - 30000;
-    CHECK(decideSleep(in) == SleepReason::NONE, "can active never sleeps no force"); }
+    CHECK(decideSleep(in) == SleepReason::NONE, "can active defers before cap");
+    in.engOffEdgeMs = in.nowMs - 600000;
+    CHECK(decideSleep(in) == SleepReason::OFF_EDGE, "can active forced at 10min cap"); }
   // 熄火后按按钮推迟
   { auto in = base(); in.engOffEdgeMs = in.nowMs - 600000;
     in.lastCanMs = in.nowMs - 120000; in.lastActivityMs = in.nowMs - 10000;
@@ -90,7 +92,7 @@ int main(int argc, char** argv) {
     in.voltValid = true; in.voltage = 14.2f; in.lastCanMs = in.nowMs - 100;
     CHECK(decideSleep(in) == SleepReason::NONE, "driving never sleeps");
     in.rpm = 0; in.speed = 0; in.voltage = 12.6f;  // 只剩CAN活跃
-    CHECK(decideSleep(in) == SleepReason::NONE, "driving can-only still no sleep"); }
+    CHECK(decideSleep(in) == SleepReason::OFF_EDGE, "fix28 can-only forced after cap, no driving evidence"); }
   // 路径B: 定时唤醒45秒无活动再睡; 见过CAN不走快速再睡
   { auto in = base(); in.timerWake = true; in.bootMs = in.nowMs - 45000;
     CHECK(decideSleep(in) == SleepReason::TIMER_WAKE, "timer wake quiet resleeps");

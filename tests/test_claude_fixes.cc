@@ -415,9 +415,9 @@ CHECK(contains(bridgeCc, "std::string clean = text;"), "src L: AddMemo 先拷一
 CHECK(contains(bridgeCc, "if (ch == '\\n' || ch == '\\r') ch = ' ';"), "src L: 备忘换行改空格");
 CHECK(contains(bridgeH, "void SetChatMessageOnly(const char* msg);"), "src L: SetChatMessageOnly 声明");
 CHECK(contains(displayCc, "SetChatMessageOnly(content);"), "src L: SetChatMessage 用单锁接口");
-CHECK(containsFlat(obdCpp, "TickType_t wait = pdMS_TO_TICKS(remain < 5 ? remain : 5);"),
+CHECK(containsFlat(obdCpp, "TickType_t wait = obdWaitTicks(remain < 5 ? remain : 5);"),
 "src L: obdReadDtc 5ms 切片等待");
-CHECK(contains(obdCpp, "s_inDtcRead"), "src L: obdReadDtc 重入保护");
+CHECK(contains(obdCpp, "dtcOpTryBegin"), "src L: obdReadDtc 重入保护");
 // GPS 缺字：字库含息与全角冒号
 CHECK(contains(fontH, "{0x606F,"), "src L: 字库含息 U+606F");
 CHECK(contains(fontH, "{0xFF1A,"), "src L: 字库含全角冒号 U+FF1A");

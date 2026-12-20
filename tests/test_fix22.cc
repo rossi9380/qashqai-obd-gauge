@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
   CHECK(contains(vb, "fix22 无数据灰"), "arc2 nodata gray");
   CHECK(contains(vb, "无数据整条灰"), "coolbar gray track");
   // 诊断堆水位
-  CHECK(contains(diag, "HEAP %s MIN %lu LARG %s"), "diag heap row");
+  CHECK(contains(diag, "HEAP %s MIN %luK LARG %s"), "diag heap row");
   CHECK(contains(diag, "heap_caps_get_minimum_free_size"), "diag heap min");
   // 死副本删除
   CHECK(!exists(board + "/main.cpp"), "board root dead main.cpp gone");

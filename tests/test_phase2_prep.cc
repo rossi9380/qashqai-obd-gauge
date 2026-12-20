@@ -477,8 +477,8 @@ int main(int argc, char** argv) {
     snprintf(msg, sizeof msg, "read_data field %s exists", f);
     CHECK(contains(bridgeCc, needle), msg);
   }
-  CHECK(countOccurrences(bridgeCc, "if (!s.linked) return std::string(\"--\");") >= 4,
-        "read_data: unlinked ECU returns -- (speed/rpm/coolant/voltage)");
+  CHECK(countOccurrences(bridgeCc, "if (!pidOk(P_") >= 4,
+        "read_data: per-PID invalid returns -- (speed/rpm/coolant/voltage)");
   CHECK(contains(bridgeCc, "if (!s.hasCabinTemp) return std::string(\"--\");"),
         "read_data: no cabin temp returns --");
 
@@ -596,9 +596,8 @@ int main(int argc, char** argv) {
   CHECK(!warmNowMirror(true, true, 1500, 30), "warm mirror: self-test -> no banner");
   CHECK(contains(driveCpp, "s_prevWarmActive && !g_vd.warmActive && engOn && !s_warmSpokenTrip"),
         "warm voice: fires on warmActive true->false edge, engine on, once per trip");
-  CHECK(contains(driveCpp, "obdPidValid(P_COOLANT) && g_vd.coolant >= 60"),
-        "warm voice: needs valid coolant >=60");
-  CHECK(contains(driveCpp, "Speak(\"暖车完成\")"), "warm voice text is 暖车完成");
+  CHECK(!contains(driveCpp, "Speak(\"暖车完成\")"),
+        "fix31 warm silent: no voice broadcast");
   CHECK(warmVoiceMirror(true, false, true, false, true, 65),
         "warm voice mirror: edge + engine on + coolant 65 -> speak");
   CHECK(!warmVoiceMirror(false, false, true, false, true, 65),
