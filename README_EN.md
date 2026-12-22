@@ -111,6 +111,23 @@ Host tests (no board needed): `bash tests/run_tests.sh`.
 - **Home card unconfigured**: shows no home data by default. Controlling home lights etc. is **not** implemented — do not treat it as a feature.
 - **No supercapacitor**: instant power-off at ignition off, no delayed shutdown. Trip-distance-gated values (e.g. average consumption) showing `--` while parked is normal.
 
+## FAQ
+
+**Is this open source?**
+The source is public: free for personal use and tinkering. The gauge's own parts are under a noncommercial license (PolyForm Noncommercial) — commercial use (selling units, kits, or paid services) needs the author's prior consent. The upstream Xiaozhi framework is MIT. See "License & Credits" below.
+
+**My car isn't a Qashqai. Can I just download the firmware?**
+No. This firmware was developed on a Nissan Qashqai J11 (2017, 2.0L + CVT) and needs an ESP32-S3 display board plus a CAN module plugged into the OBD port. Other cars (e.g. VW ID.7 EVs) use completely different CAN protocols and data, so it would read nothing. Porting means re-adapting the protocol for your car — the code structure is there to learn from, and issues about ports are welcome.
+
+**Will it work on another Qashqai?**
+Same-platform J11 cars will likely read standard OBD data, but it has only been verified on the 2017 2.0L + CVT. Anything it can't read shows `--` — never fake data.
+
+**What does it cost to build?**
+About ¥135 in parts; see the [BOM](BOM_EN.md).
+
+**Find it useful?**
+A ⭐ Star is the biggest support — the goal is 100 stars and every one counts.
+
 ## Support / Donate
 
 If this project helps you, a coffee for the author is welcome (WeChat Pay / Alipay QR codes, any amount):
